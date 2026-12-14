@@ -1,6 +1,10 @@
+#include <QApplication>
+#include <QDialogButtonBox>
 #include <QFile>
 #include <QHBoxLayout>
+#include <QPushButton>
 #include <QLabel>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QTabWidget>
 #include <QVBoxLayout>
@@ -21,7 +25,7 @@ InformazioniSu::InformazioniSu(QWidget *parent)
     img->setFixedSize(72, 72);
 
     const QString dettagliVersioni = tr("Compilatore: %1\nQt: %2")
-                                         .arg(versioneCompilatore(), QString::fromLatin1(QT_VERSION_STR));
+                                         .arg(versioneCompilatore(), QString::fromLatin1(qVersion()));
 
     QLabel *creatoDa = new QLabel(
         tr("RFLog\n"
@@ -46,19 +50,41 @@ InformazioniSu::InformazioniSu(QWidget *parent)
         return QObject::tr("%1\n\nImpossibile leggere il file: %2").arg(fallbackLabel, path);
     };
 
+    // le licenze sono nelle risorse del programma: si leggono da qualunque cartella lo si avvii
     QPlainTextEdit *licenseRfLog = new QPlainTextEdit(this);
     licenseRfLog->setReadOnly(true);
-    licenseRfLog->setPlainText(loadFile(QStringLiteral("LICENSE.txt"), tr("Licenza RFLog")));
+    licenseRfLog->setPlainText(loadFile(QStringLiteral(":/LICENSE.txt"), tr("Licenza RFLog")));
 
     QPlainTextEdit *licenseLocatori = new QPlainTextEdit(this);
     licenseLocatori->setReadOnly(true);
-    licenseLocatori->setPlainText(loadFile(QStringLiteral("LICENSE_locatoriDB.txt"), tr("Licenza Locatori DB")));
+    licenseLocatori->setPlainText(loadFile(QStringLiteral(":/LICENSE_locatoriDB.txt"), tr("Licenza Locatori DB")));
+
+    QPlainTextEdit *licenzaQt = new QPlainTextEdit(this);
+    licenzaQt->setReadOnly(true);
+    const QString versioneQt = QString::fromLatin1(qVersion());
+    licenzaQt->setPlainText(
+        tr("RFLog usa le librerie Qt %1 (The Qt Company Ltd. e altri), con licenza GNU LGPL versione 3.\n\n"
+           "Le librerie Qt sono file separati dal programma: puoi sostituirle con una tua versione modificata "
+           "compatibile. Nei pacchetti per Windows, macOS e AppImage trovi i testi delle licenze e l'elenco "
+           "delle parti di terzi nella cartella LICENZE.\n\n"
+           "Codice sorgente di Qt %1:\n%2\n\n"
+           "Licenza LGPL v3: https://www.gnu.org/licenses/lgpl-3.0.html")
+            .arg(versioneQt,
+                 QStringLiteral("https://download.qt.io/archive/qt/%1/%2/submodules/")
+                     .arg(versioneQt.section(QLatin1Char('.'), 0, 1), versioneQt)));
 
     tabs->addTab(licenseRfLog, tr("Licenza RFLog"));
     tabs->addTab(licenseLocatori, tr("Licenza Locatori DB"));
+    tabs->addTab(licenzaQt, QStringLiteral("Qt"));
+
+    QDialogButtonBox *pulsanti = new QDialogButtonBox(QDialogButtonBox::Close, this);
+    QPushButton *informazioniQt = pulsanti->addButton(tr("Informazioni su Qt"), QDialogButtonBox::ActionRole);
+    connect(informazioniQt, &QPushButton::clicked, this, [this]() { QMessageBox::aboutQt(this); });
+    connect(pulsanti, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
     layout->addLayout(headerLayout);
     layout->addWidget(tabs);
+    layout->addWidget(pulsanti);
 
     resize(640, 480);
 }

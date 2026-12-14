@@ -1,5 +1,7 @@
 <RCC>
     <qresource prefix="/">
         <file>antenna_log_trasparente.png</file>
+        <file>LICENSE.txt</file>
+        <file>LICENSE_locatoriDB.txt</file>
     </qresource>
 </RCC>

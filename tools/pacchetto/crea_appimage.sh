@@ -10,6 +10,8 @@
 #
 # All'avvio usa lo stesso script del pacchetto .deb (rflog.sh): database e log in
 # ~/.local/share/rflog, copiati la prima volta dall'AppImage.
+# Le licenze (Qt e librerie incluse) sono in usr/share/rflog/LICENZE dentro l'AppImage
+# (./RFLog-x86_64.AppImage --appimage-extract per vederle).
 set -eu
 
 ESEGUIBILE=$1
@@ -57,6 +59,27 @@ done
 
 export LDAI_OUTPUT="$USCITA/RFLog-$ARCH.AppImage" VERSION="$VERSIONE" QMAKE=qmake
 mkdir -p "$USCITA"
+# 1) cartella del programma con Qt e le librerie che servono
 linuxdeploy --appdir "$A" -e "$ESEGUIBILE" -d "$LAVORO/rflog.desktop" -i "$LAVORO/rflog.png" \
-    --custom-apprun "$LAVORO/AppRun" --plugin qt --output appimage
+    --custom-apprun "$LAVORO/AppRun" --plugin qt
+
+# 2) licenze: Qt (LGPL v3, sorgente, codice di terzi) e le librerie di sistema incluse, con il loro copyright
+QTLIB=$(qmake -query QT_INSTALL_LIBS)
+: > "$LAVORO/sistema.tsv"
+for f in "$A"/usr/lib/*.so*; do
+    n=$(basename "$f")
+    case $n in libQt6*) continue ;; esac
+    [ -e "$QTLIB/$n" ] && continue                   # viene dalla distribuzione di Qt (es. ICU): coperto da Qt/
+    pkg=$(dpkg -S "*/$n" 2>/dev/null | head -1 | cut -d: -f1)
+    [ -n "$pkg" ] || { echo "licenze: $n senza pacchetto" >&2; continue; }
+    info=$(dpkg-query -W -f='${Version}\t${source:Package}\t${source:Version}' "$pkg")
+    printf '%s\t%s\t%s\t/usr/share/doc/%s/copyright\n' "$n" "$pkg" "$info" "$pkg" >> "$LAVORO/sistema.tsv"
+done
+ICU=$(ls "$A"/usr/lib/libicuuc.so.* 2>/dev/null | head -1 | sed 's/.*\.so\.//')
+python3 "$SORGENTI/tools/pacchetto/licenze.py" --qt "$(qmake -query QT_VERSION)" \
+    --uscita "$A/usr/share/rflog/LICENZE" --sistema "$LAVORO/sistema.tsv" ${ICU:+--icu "$ICU"}
+cat "$A/usr/share/rflog/LICENZE/LEGGIMI.txt"
+
+# 3) il file AppImage
+linuxdeploy --appdir "$A" --output appimage
 ls -la "$USCITA"

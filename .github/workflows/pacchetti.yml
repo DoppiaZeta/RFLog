@@ -154,74 +154,70 @@ jobs:
           path: out/RFLog-${{ matrix.arch }}.AppImage
 
   windows:
+    # Qt ufficiale con MinGW: nello zip ci sono solo Qt (LGPL v3, sorgente sempre su download.qt.io)
+    # e il runtime del compilatore, senza altre librerie di terzi da documentare
     needs: versione
     runs-on: windows-latest
     defaults:
       run:
-        shell: msys2 {0}
+        shell: bash
     steps:
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: CLANG64
-          update: true
-          install: >-
-            mingw-w64-clang-x86_64-toolchain
-            mingw-w64-clang-x86_64-make
-            mingw-w64-clang-x86_64-qt6-base
-            mingw-w64-clang-x86_64-qt6-tools
-            mingw-w64-clang-x86_64-xz
-            zip
-            curl
       - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_mingw
+          tools: 'tools_mingw1310'
+          cache: true
+      - name: Compilatore nel PATH
+        run: |
+          ls "$IQTA_TOOLS"
+          echo "$(cygpath -u "$IQTA_TOOLS")/mingw1310_64/bin" >> "$GITHUB_PATH"
       - name: Database dei nominativi più recente
         run: |
           curl -fsSL -o nominativi.db.lzma "$NOMINATIVI_URL" || echo "sito non raggiungibile, resta quello del repository"
       - name: Compila
         run: |
-          QMAKE=$(command -v qmake6 || command -v qmake-qt6 || command -v qmake)
-          echo "qmake: $QMAKE"; "$QMAKE" -query QT_VERSION
+          g++ --version | head -1; qmake -query QT_VERSION
           mkdir build && cd build
-          "$QMAKE" CONFIG+=release ../RFLog.pro
+          qmake CONFIG+=release ../RFLog.pro
           mingw32-make -j"$(nproc)"
       - name: Cartella del programma
         run: |
           D=RFLog-windows-x64
           mkdir "$D"
           cp build/release/RFLog.exe "$D/" 2>/dev/null || cp build/RFLog.exe "$D/"
-          DEPLOY=$(command -v windeployqt6 || command -v windeployqt-qt6 || command -v windeployqt)
-          "$DEPLOY" --release --no-translations --no-opengl-sw --no-system-d3d-compiler "$D/RFLog.exe"
-          # DLL di MSYS2 (libc++, ICU, zstd...) che servono all'eseguibile e ai plugin di Qt
-          for giro in 1 2 3; do
-            find "$D" -name '*.dll' -o -name '*.exe' | while read -r f; do
-              ldd "$f" | awk '/\/clang64\/bin\// {print $3}'
-            done | sort -u | while read -r dll; do
-              [ -f "$D/$(basename "$dll")" ] || cp "$dll" "$D/"
-            done
-          done
-          xz --format=lzma -dc locatori.db.lzma > "$D/locatori.db"
-          xz --format=lzma -dc nominativi.db.lzma > "$D/nominativi.db"
-          cp LICENSE.txt LICENSE_locatoriDB.txt "$D/"
-          printf 'RFLog %s\r\n\r\nAvvia RFLog.exe. I database e il log (RFLog.db) stanno in questa cartella:\r\nper aggiornare nominativi.db basta sostituire il file.\r\n\r\nhttps://www.in3kgw.it/rflog.html\r\n' \
+          windeployqt --release --no-translations --no-opengl-sw --no-system-d3d-compiler "$D/RFLog.exe"
+          # solo il driver SQLite
+          find "$D/sqldrivers" -type f ! -name 'qsqlite.dll' -delete
+          python -c "import lzma,shutil,sys; shutil.copyfileobj(lzma.open(sys.argv[1]), open(sys.argv[2],'wb'))" locatori.db.lzma "$D/locatori.db"
+          python -c "import lzma,shutil,sys; shutil.copyfileobj(lzma.open(sys.argv[1]), open(sys.argv[2],'wb'))" nominativi.db.lzma "$D/nominativi.db"
+          RUNTIME=$(cygpath -u "$IQTA_TOOLS")/mingw1310_64/licenses
+          ls "$RUNTIME" || true
+          python tools/pacchetto/licenze.py --qt "$(qmake -query QT_VERSION)" --uscita "$D/LICENZE" --runtime "$RUNTIME"
+          printf 'RFLog %s\r\n\r\nAvvia RFLog.exe. I database e il log (RFLog.db) stanno in questa cartella:\r\nper aggiornare nominativi.db basta sostituire il file.\r\nLicenze di RFLog, Qt e delle altre parti: cartella LICENZE.\r\n\r\nhttps://www.in3kgw.it/rflog.html\r\n' \
             "${{ needs.versione.outputs.versione }}" > "$D/LEGGIMI.txt"
           ls "$D" "$D"/*/
       - name: Prova - avvia
         run: |
           D=RFLog-windows-x64
           # solo per la prova senza schermo: il plugin "offscreen", tolto subito dopo
-          cp "$(qtpaths6 --query QT_INSTALL_PLUGINS 2>/dev/null || echo /clang64/share/qt6/plugins)/platforms/qoffscreen.dll" "$D/platforms/"
+          cp "$(qmake -query QT_INSTALL_PLUGINS)/platforms/qoffscreen.dll" "$D/platforms/"
           cd "$D"
           set +e
-          QT_QPA_PLATFORM=offscreen QT_DEBUG_PLUGINS=0 timeout 30 ./RFLog.exe > ../prova.log 2>&1
+          QT_QPA_PLATFORM=offscreen timeout 30 ./RFLog.exe > ../prova.log 2>&1
           codice=$?
           set -e
           cd ..
           rm -f "$D/platforms/qoffscreen.dll"
-          echo "codice di uscita: $codice (124 = ancora acceso dopo 30 s)"; cat prova.log | head -40; ls -la "$D" | grep -i "\.db"
+          echo "codice di uscita: $codice (124 = ancora acceso dopo 30 s)"; head -40 prova.log; ls -la "$D" | grep -i "\.db"
           test "$codice" = 124
           test -s "$D/RFLog.db"
           rm -f "$D"/RFLog.db*
       - name: Zip
-        run: zip -9 -r RFLog-windows-x64.zip RFLog-windows-x64
+        run: 7z a -tzip -mx=9 RFLog-windows-x64.zip RFLog-windows-x64
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -274,6 +270,8 @@ jobs:
           plutil -replace CFBundleShortVersionString -string "$V" "$P"
           plutil -replace NSHighResolutionCapable -bool true "$P"
           macdeployqt "$A" -always-overwrite
+          # licenze di Qt e delle parti di terzi, dentro l'app (prima della firma)
+          python3 tools/pacchetto/licenze.py --qt "$(qmake -query QT_VERSION)" --uscita "$A/Contents/Resources/LICENZE"
           # firma "ad hoc": serve per avviarlo su Apple Silicon (non è una firma Apple)
           codesign --force --deep --sign - "$A"
           codesign --verify --deep "$A"
@@ -292,6 +290,7 @@ jobs:
         run: |
           mkdir dmg
           cp -R build/RFLog.app dmg/
+          cp -R build/RFLog.app/Contents/Resources/LICENZE dmg/LICENZE
           ln -s /Applications dmg/Applications
           printf 'RFLog %s\n\nTrascina RFLog nella cartella Applicazioni.\nAl primo avvio: tasto destro su RFLog, Apri (non è firmato da Apple).\nDatabase e log: ~/Library/Application Support/RFLog\n\nhttps://www.in3kgw.it/rflog.html\n' \
             "${{ needs.versione.outputs.versione }}" > dmg/LEGGIMI.txt
