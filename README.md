@@ -12,6 +12,7 @@ RFLog aims to combine radio log management with map-based analysis in a lightwei
 
 Ready-made packages, built automatically by GitHub Actions on every change ([release](https://github.com/DoppiaZeta/RFLog/releases/tag/ultima)):
 
+- [RFLog-x86_64.AppImage](https://github.com/DoppiaZeta/RFLog/releases/download/ultima/RFLog-x86_64.AppImage): any recent Linux on a PC (Ubuntu 22.04+, Mint, Fedora, Arch...): `chmod +x RFLog-x86_64.AppImage` and run it; [aarch64](https://github.com/DoppiaZeta/RFLog/releases/download/ultima/RFLog-aarch64.AppImage) for ARM 64-bit
 - [rflog_amd64.deb](https://github.com/DoppiaZeta/RFLog/releases/download/ultima/rflog_amd64.deb): Debian 13 and derivatives, x86-64 PC
 - [rflog_arm64.deb](https://github.com/DoppiaZeta/RFLog/releases/download/ultima/rflog_arm64.deb): Debian 13 and derivatives on ARM 64-bit (Raspberry Pi OS trixie)
 - [RFLog-windows-x64.zip](https://github.com/DoppiaZeta/RFLog/releases/download/ultima/RFLog-windows-x64.zip): Windows 10/11 64-bit, unzip and start `RFLog.exe`

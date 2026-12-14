@@ -43,32 +43,7 @@ install -m 644 "$SORGENTI/locatori.db.lzma" "$SORGENTI/nominativi.db.lzma" "$R/u
 echo "$VERSIONE" > "$R/usr/share/rflog/versione"
 install -m 644 "$SORGENTI/antenna_log_trasparente.png" "$R/usr/share/icons/hicolor/256x256/apps/rflog.png"
 
-cat > "$R/usr/bin/rflog" <<'FINE'
-#!/bin/sh
-# Avvio di RFLog: i database e il log stanno in ~/.local/share/rflog.
-set -e
-PREFISSO=${RFLOG_PREFISSO:-/usr}
-DATI=${XDG_DATA_HOME:-$HOME/.local/share}/rflog
-mkdir -p "$DATI"
-cd "$DATI"
-VERSIONE=$(cat "$PREFISSO/share/rflog/versione")
-
-# locatori.db solo la prima volta: RFLog ci salva colori e modifiche
-if [ ! -f locatori.db ]; then
-    echo "RFLog: preparo locatori.db (solo al primo avvio)..." >&2
-    xz --format=lzma -dc "$PREFISSO/share/rflog/locatori.db.lzma" > .locatori.db.tmp
-    mv .locatori.db.tmp locatori.db
-fi
-# nominativi.db si aggiorna a ogni versione del pacchetto (RFLog lo legge e basta)
-if [ ! -f nominativi.db ] || [ "$(cat .versione-nominativi 2>/dev/null)" != "$VERSIONE" ]; then
-    xz --format=lzma -dc "$PREFISSO/share/rflog/nominativi.db.lzma" > .nominativi.db.tmp
-    rm -f nominativi.db-wal nominativi.db-shm
-    mv .nominativi.db.tmp nominativi.db
-    echo "$VERSIONE" > .versione-nominativi
-fi
-exec "$PREFISSO/lib/rflog/RFLog" "$@"
-FINE
-chmod 755 "$R/usr/bin/rflog"
+install -m 755 "$SORGENTI/tools/pacchetto/rflog.sh" "$R/usr/bin/rflog"
 
 cat > "$R/usr/share/applications/rflog.desktop" <<'FINE'
 [Desktop Entry]

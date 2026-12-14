@@ -1,5 +1,7 @@
-# Compila RFLog per Linux (pacchetti .deb amd64 e arm64), Windows (.zip) e macOS (.dmg), li prova
+# Compila RFLog per Linux (AppImage e pacchetti .deb, x86-64 e arm64), Windows (.zip) e macOS (.dmg), li prova
 # e li pubblica nella release "ultima" del repository, sempre con gli stessi nomi:
+#   https://github.com/DoppiaZeta/RFLog/releases/download/ultima/RFLog-x86_64.AppImage
+#   https://github.com/DoppiaZeta/RFLog/releases/download/ultima/RFLog-aarch64.AppImage
 #   https://github.com/DoppiaZeta/RFLog/releases/download/ultima/rflog_amd64.deb
 #   https://github.com/DoppiaZeta/RFLog/releases/download/ultima/rflog_arm64.deb
 #   https://github.com/DoppiaZeta/RFLog/releases/download/ultima/RFLog-windows-x64.zip
@@ -83,6 +85,72 @@ jobs:
         with:
           name: deb-${{ matrix.arch }}
           path: out/rflog_${{ matrix.arch }}.deb
+
+  appimage:
+    needs: versione
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+            qthost: linux
+            qtarch: linux_gcc_64
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
+            qthost: linux_arm64
+            qtarch: linux_gcc_arm64
+    # Ubuntu 22.04 (glibc 2.35): l'AppImage gira su questa e sulle distribuzioni più recenti
+    runs-on: ${{ matrix.runner }}
+    env:
+      APPIMAGE_EXTRACT_AND_RUN: 1   # gli AppImage di linuxdeploy senza FUSE
+    steps:
+      - uses: actions/checkout@v4
+      - name: Strumenti
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential libgl1-mesa-dev libfontconfig1 libdbus-1-3 \
+            libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 \
+            libxcb-xinerama0 libxcb-shape0 libxcb-randr0 libxcb-xfixes0 xvfb xauth xz-utils file
+          mkdir -p "$HOME/bin"
+          for p in linuxdeploy/linuxdeploy/linuxdeploy linuxdeploy/linuxdeploy-plugin-qt/linuxdeploy-plugin-qt; do
+            n=$(basename "$p")
+            curl -fsSL -o "$HOME/bin/$n" "https://github.com/$(dirname "$p")/releases/download/continuous/$n-${{ matrix.arch }}.AppImage"
+            chmod +x "$HOME/bin/$n"
+          done
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: ${{ matrix.qthost }}
+          target: desktop
+          arch: ${{ matrix.qtarch }}
+          cache: true
+      - name: Database dei nominativi più recente
+        run: |
+          curl -fsSL -o nominativi.db.lzma "$NOMINATIVI_URL" || echo "sito non raggiungibile, resta quello del repository"
+      - name: Compila
+        run: |
+          mkdir build && cd build
+          qmake CONFIG+=release ../RFLog.pro
+          make -j"$(nproc)"
+      - name: AppImage
+        run: sh tools/pacchetto/crea_appimage.sh build/RFLog out ${{ needs.versione.outputs.versione }}
+      - name: Prova - avvia con uno schermo virtuale
+        run: |
+          set +e
+          xvfb-run -a timeout 30 ./out/RFLog-${{ matrix.arch }}.AppImage > prova.log 2>&1
+          codice=$?
+          set -e
+          echo "codice di uscita: $codice (124 = ancora acceso dopo 30 s)"; head -40 prova.log
+          ls -la "$HOME/.local/share/rflog"
+          test "$codice" = 124
+          test -s "$HOME/.local/share/rflog/locatori.db"
+          test -s "$HOME/.local/share/rflog/RFLog.db"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage-${{ matrix.arch }}
+          path: out/RFLog-${{ matrix.arch }}.AppImage
 
   windows:
     needs: versione
@@ -233,10 +301,10 @@ jobs:
           path: RFLog-macos.dmg
 
   pubblica:
-    needs: [versione, linux, windows, macos]
-    # Linux e Windows sono indispensabili; il Mac no (a volte GitHub non ha macchine Mac libere):
+    needs: [versione, linux, appimage, windows, macos]
+    # Linux (.deb e AppImage) e Windows sono indispensabili; il Mac no (a volte GitHub non ha macchine Mac libere):
     # se manca, nella release resta il .dmg della volta prima
-    if: ${{ !cancelled() && needs.linux.result == 'success' && needs.windows.result == 'success' }}
+    if: ${{ !cancelled() && needs.linux.result == 'success' && needs.appimage.result == 'success' && needs.windows.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
@@ -252,6 +320,8 @@ jobs:
           ls -la pacchetti
           NOTE="Versione $VERSIONE, compilata automaticamente dal commit ${GITHUB_SHA::7}.
 
+          - **RFLog-x86_64.AppImage**: qualsiasi Linux recente su PC (Ubuntu 22.04+, Mint, Fedora, Arch...): \`chmod +x\` e avvia
+          - **RFLog-aarch64.AppImage**: lo stesso per Linux su ARM 64 bit
           - **rflog_amd64.deb**: Debian 13 (trixie) e derivate, PC x86-64
           - **rflog_arm64.deb**: Debian 13 e derivate su ARM 64 bit (Raspberry Pi OS trixie)
           - **RFLog-windows-x64.zip**: Windows 10/11 64 bit, scompatta e avvia RFLog.exe
