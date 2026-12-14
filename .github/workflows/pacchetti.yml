@@ -164,10 +164,10 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      # Qt ufficiale (universale x86_64 + arm64, da macOS 12): quello di Homebrew andrebbe solo sul macOS più recente
+      # Qt ufficiale (universale x86_64 + arm64, da macOS 13): quello di Homebrew andrebbe solo sul macOS più recente
       - uses: jurplel/install-qt-action@v4
         with:
-          version: '6.8.3'
+          version: '6.10.1'
           host: mac
           target: desktop
           arch: clang_64
@@ -180,7 +180,7 @@ jobs:
       - name: Compila
         run: |
           mkdir build && cd build
-          qmake CONFIG+=release QMAKE_APPLE_DEVICE_ARCHS="x86_64 arm64" QMAKE_MACOSX_DEPLOYMENT_TARGET=12.0 ../RFLog.pro
+          qmake CONFIG+=release QMAKE_APPLE_DEVICE_ARCHS="x86_64 arm64" QMAKE_MACOSX_DEPLOYMENT_TARGET=13.0 CONFIG+=sdk_no_version_check ../RFLog.pro
           make -j"$(sysctl -n hw.ncpu)"
           lipo -info RFLog.app/Contents/MacOS/RFLog
       - name: RFLog.app
@@ -253,7 +253,7 @@ jobs:
           - **rflog_amd64.deb**: Debian 13 (trixie) e derivate, PC x86-64
           - **rflog_arm64.deb**: Debian 13 e derivate su ARM 64 bit (Raspberry Pi OS trixie)
           - **RFLog-windows-x64.zip**: Windows 10/11 64 bit, scompatta e avvia RFLog.exe
-          - **RFLog-macos.dmg**: macOS 12 o successivo, Mac Apple Silicon e Intel; al primo avvio tasto destro, Apri
+          - **RFLog-macos.dmg**: macOS 13 o successivo, Mac Apple Silicon e Intel; al primo avvio tasto destro, Apri
 
           Linux: \`sudo apt install ./rflog_amd64.deb\`, poi \`rflog\` o il menu delle applicazioni."
           if gh release view ultima > /dev/null 2>&1; then
