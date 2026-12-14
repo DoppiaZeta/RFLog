@@ -86,7 +86,9 @@ QMAKE_CXXFLAGS += -Wall
 # e sezioni separate per permettere a --gc-sections di eliminare il codice inutilizzato.
 # Questi flag sono per GCC/Clang (anche MinGW su Windows).
 QMAKE_CXXFLAGS_RELEASE = -O2 -DNDEBUG -flto -ffunction-sections -fdata-sections
-QMAKE_LFLAGS_RELEASE += -flto -Wl,--gc-sections
+QMAKE_LFLAGS_RELEASE += -flto
+!macx: QMAKE_LFLAGS_RELEASE += -Wl,--gc-sections
+macx: QMAKE_LFLAGS_RELEASE += -Wl,-dead_strip   # il linker di Apple non conosce --gc-sections
 
 # Debug: niente LTO, così la compilazione resta veloce e il debugger funziona bene
 QMAKE_CXXFLAGS_DEBUG = -g -DDEBUG
