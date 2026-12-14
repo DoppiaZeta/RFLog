@@ -27,7 +27,11 @@ public:
     explicit Mappa(GeoDB *geo, QWidget *mappaConfig, QWidget *parent = nullptr);
     ~Mappa();
 
+    // Mostra la zona da locatore_da (lato ovest) a locatore_a (lato est). Se il lato ovest
+    // è più a est del lato est, la zona attraversa l'antimeridiano (es. da Asia ad America).
     void setMatrice(const QString& locatore_da, const QString& locatore_a);
+    // Centra la mappa sul locatore, mezzoLato celle per parte; a est e a ovest il mondo gira.
+    void centraSu(const QString &locatore, int mezzoLato);
     void addLinea(const Linee l, bool refresh = true);
     void delLinea(const Linee l);
     void delAllLinee(bool refresh = true);
@@ -41,6 +45,10 @@ public:
 
     // true se il locatore cade dentro l'area mostrata (e la mappa è caricata)
     bool contiene(const QString &locatore) const;
+
+    // La zona mostrata ridisegnata più grande (fino a 4 volte), ricaricando i dati con
+    // più dettaglio. Blocca fino alla fine; immagine vuota se non c'è niente da mostrare.
+    QImage screenshotAltaRisoluzione();
 
 signals:
     void mouseLocatore(QString locatore); // Segnale per il quadrato sotto il mouse
@@ -56,6 +64,21 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
 
 private:
+    // Zona mostrata, in celle del reticolo. In longitudine il mondo gira: la colonna i
+    // della vista è la longitudine (lon0 + i) % 4320. In latitudine no.
+    struct Vista {
+        int lon0 = 0;  // longitudine del lato ovest, 0..4319
+        int nLon = 0;  // celle in larghezza, 1..4320
+        int lat0 = 0;  // latitudine del lato sud
+        int lat1 = 0;  // latitudine del lato nord
+        bool valida() const { return nLon > 0; }
+        int nLat() const { return lat1 - lat0 + 1; }
+        int lonEst() const { return (lon0 + nLon - 1) % colonnePerRiga; }
+    };
+    static Vista vistaDaLocatori(const QString &ovest, const QString &est);
+    // Longitudine (anche fuori da 0..4319) equivalente a lon e più vicina a riferimento.
+    static double lonVicina(double lon, double riferimento);
+
     // Dati della mappa in array piatti: una cella per (riga, colonna) a schermo.
     // Le righe vanno da nord a sud, le colonne da ovest a est.
     struct DatiMappa {
@@ -76,8 +99,9 @@ private:
     };
 
     struct MatriceLoadRequest {
-        QString locatoreDa;
-        QString locatoreA;
+        Vista vista;
+        int maxCelle = 250000; // celle caricate al massimo (si salta in modo uniforme)
+        int maxAsse = 2000;    // celle al massimo per lato
         QString stato;
         tipoMappa tipo;
         QList<Linee> linee;
@@ -86,33 +110,33 @@ private:
 
     struct MatriceLoadResult {
         std::shared_ptr<DatiMappa> dati;
-        QString primoLocatore;
-        QString ultimoLocatore;
-        QString locatoreDa;
-        QString locatoreA;
+        Vista vista;
         int requestId;
     };
 
-    std::shared_ptr<DatiMappa> caricaMatriceDaDb(const MatriceLoadRequest &request, QString &primo, QString &ultimo);
+    std::shared_ptr<DatiMappa> caricaMatriceDaDb(const MatriceLoadRequest &request);
     void avviaCaricamento(bool mostraClessidra);
-    void adattaAspetto(QString &da, QString &a) const;
+    void adattaAspetto(Vista &v) const;
     void startLoaderThread();
     void stopLoaderThread();
     void loaderLoop();
 
     void costruisciCache();
+    void costruisciLinee();
+    // Celle e confini su un'immagine di px pixel; spessore = larghezza dei confini in pixel.
+    QImage disegnaCelle(const DatiMappa &d, tipoMappa tipo, const QSize &px, int spessore);
+    // Archi, stazioni e perni su dest (coordinate logiche = quelle del widget).
+    void disegnaLinee(QImage &dest);
     QVector<QRgb> calcolaColori(const DatiMappa &dati, tipoMappa tipo);
 
-    void drawLine(QPainter &painter, float x1f, float y1f, float x2f, float y2f);
-    void drawPin(QPainter &painter, float x, float y);
+    static void disegnaPerno(QPainter &painter, const QPointF &punta);
+    static void disegnaStazione(QPainter &painter, const QPointF &centro);
     QColor calcolaColoreAltitudine(const float &altitudine);
 
     QString calcolaLocatoreMouse(QMouseEvent *event);
     void clessidra(QPainter &painter);
     QPointF mapToWidget(float xNorm, float yNorm) const;
 
-    QPair<float, float> bezier(float t, const QVector<QPair<float, float>>& controlPoints);
-    bool trovaStRePrCo(const Coordinate & dove, const Coordinate & cerca, tipoMappa tipoRicerca) const;
 
     std::shared_ptr<const DatiMappa> m_dati;
 
@@ -122,17 +146,21 @@ private:
     bool m_cacheValida;
     tipoMappa m_cacheTipo;
 
+    // Linee dei QSO e perni, disegnati su uno strato trasparente tenuto da parte:
+    // si rifà solo quando cambiano le linee, la zona o la dimensione.
+    QImage m_lineeCache;
+    bool m_lineeValide = false;
+
     QTimer *m_animTimer; // anima la clessidra durante il caricamento
+    bool m_inCaricamento = false; // la mappa vecchia resta visibile, attenuata, sotto la clessidra
 
     // Zona chiesta dall'utente: quella caricata è la stessa allargata alle proporzioni
     // del widget. A ogni ridimensionamento si ricarica la stessa zona chiesta.
-    QString m_richiestaDa;
-    QString m_richiestaA;
+    Vista m_richiesta;
     QTimer *m_resizeTimer;
 
     QList<Linee> *linee;
-    QString primoLocatore;
-    QString ultimoLocatore;
+    Vista m_vista; // zona dei dati mostrati
     QString stato;
 
     GeoDB *geo;

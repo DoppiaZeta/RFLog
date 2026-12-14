@@ -2,7 +2,11 @@
 #include <QSet>
 #include <QHash>
 #include <QtConcurrent>
+#include <QEventLoop>
+#include <QFutureWatcher>
 #include <QtMath>
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #include "mappa.h"
@@ -12,17 +16,16 @@ Mappa::Mappa(GeoDB *geoDb, QWidget *mappaConfig, QWidget *parent)
     geo = geoDb;
     db = geo->database();
     mappaConfigWidget = mappaConfig;
-    primoLocatore = QString();
-    ultimoLocatore = QString();
     timer.start();
     tipomappa = tipoMappa::geografica;
     stato = "Italy";
 
-    // La clessidra si anima a ~25 fps solo mentre non ci sono dati da mostrare.
+    // La clessidra si anima a ~25 fps solo durante il caricamento.
     m_animTimer = new QTimer(this);
     m_animTimer->setInterval(40);
     connect(m_animTimer, &QTimer::timeout, this, QOverload<>::of(&QWidget::update));
     m_animTimer->start();
+    m_inCaricamento = true;
 
     m_resizeTimer = new QTimer(this);
     m_resizeTimer->setSingleShot(true);
@@ -38,67 +41,99 @@ Mappa::~Mappa() {
     delete linee;
 }
 
+Mappa::Vista Mappa::vistaDaLocatori(const QString &ovest, const QString &est) {
+    Vista v;
+    if (!Coordinate::validaLocatore(ovest) || !Coordinate::validaLocatore(est))
+        return v;
+    int lonOvest, latOvest, lonEst, latEst;
+    Coordinate::toRowCol(ovest, lonOvest, latOvest);
+    Coordinate::toRowCol(est, lonEst, latEst);
+    v.lon0 = qBound(0, lonOvest, colonnePerRiga - 1);
+    int larghezza = qBound(0, lonEst, colonnePerRiga - 1) - v.lon0;
+    if (larghezza < 0)
+        larghezza += colonnePerRiga; // attraversa l'antimeridiano
+    v.nLon = larghezza + 1;
+    v.lat0 = qBound(0, qMin(latOvest, latEst), righePerColonna - 1);
+    v.lat1 = qBound(0, qMax(latOvest, latEst), righePerColonna - 1);
+    return v;
+}
+
+double Mappa::lonVicina(double lon, double riferimento) {
+    const double giro = colonnePerRiga;
+    return lon + giro * std::round((riferimento - lon) / giro);
+}
+
 void Mappa::setMatrice(const QString& locatore_da, const QString& locatore_a) {
-    m_richiestaDa = locatore_da;
-    m_richiestaA = locatore_a;
+    const Vista v = vistaDaLocatori(locatore_da, locatore_a);
+    if (!v.valida())
+        return;
+    m_richiesta = v;
     avviaCaricamento(true);
 }
 
-void Mappa::adattaAspetto(QString &da, QString &a) const {
-    if (!Coordinate::validaLocatore(da) || !Coordinate::validaLocatore(a) || width() <= 0 || height() <= 0)
+void Mappa::centraSu(const QString &locatore, int mezzoLato) {
+    if (!Coordinate::validaLocatore(locatore))
         return;
+    int lon, lat;
+    Coordinate::toRowCol(locatore, lon, lat);
+    mezzoLato = qMax(1, mezzoLato);
+    Vista v;
+    v.nLon = qMin(2 * mezzoLato + 1, colonnePerRiga);
+    v.lon0 = ((lon - mezzoLato) % colonnePerRiga + colonnePerRiga) % colonnePerRiga;
+    v.lat0 = lat - mezzoLato;
+    v.lat1 = lat + mezzoLato;
+    // In latitudine non si gira: si sposta la zona dentro il reticolo.
+    if (v.lat0 < 0) { v.lat1 -= v.lat0; v.lat0 = 0; }
+    if (v.lat1 > righePerColonna - 1) { v.lat0 -= v.lat1 - (righePerColonna - 1); v.lat1 = righePerColonna - 1; }
+    v.lat0 = qMax(0, v.lat0);
+    m_richiesta = v;
+    avviaCaricamento(true);
+}
 
-    // "row" = longitudine, "col" = latitudine (vedi Coordinate::toRowCol)
-    int lonDa, latDa, lonA, latA;
-    Coordinate::toRowCol(da, lonDa, latDa);
-    Coordinate::toRowCol(a, lonA, latA);
-    int lon0 = qMin(lonDa, lonA), lon1 = qMax(lonDa, lonA);
-    int lat0 = qMin(latDa, latA), lat1 = qMax(latDa, latA);
+void Mappa::adattaAspetto(Vista &v) const {
+    if (!v.valida() || width() <= 0 || height() <= 0)
+        return;
 
     // Una cella è 1/12° di longitudine per 1/24° di latitudine: sul terreno è larga
     // 2*cos(lat) volte la sua altezza. Per non deformare la mappa, il rapporto
     // celle in larghezza / celle in altezza deve essere (W/H) / (2*cos(lat)).
-    const double latCentro = (lat0 + lat1 + 1) / 2.0 / 24.0 - 90.0;
+    const double latCentro = (v.lat0 + v.lat1 + 1) / 2.0 / 24.0 - 90.0;
     const double cosLat = qMax(0.2, std::cos(qDegreesToRadians(latCentro)));
     const double rapportoVoluto = (static_cast<double>(width()) / height()) / (2.0 * cosLat);
-    const double nLon = lon1 - lon0 + 1;
-    const double nLat = lat1 - lat0 + 1;
+    const double nLon = v.nLon;
+    const double nLat = v.nLat();
 
     if (nLon / nLat < rapportoVoluto) {
-        const int extra = static_cast<int>(std::ceil(nLat * rapportoVoluto)) - static_cast<int>(nLon);
-        lon0 -= extra / 2;
-        lon1 += extra - extra / 2;
+        // Più larga: in longitudine il mondo gira, si allarga fino al giro completo.
+        const int nuova = qMin(colonnePerRiga, static_cast<int>(std::ceil(nLat * rapportoVoluto)));
+        const int extra = nuova - v.nLon;
+        if (extra > 0) {
+            v.lon0 = ((v.lon0 - extra / 2) % colonnePerRiga + colonnePerRiga) % colonnePerRiga;
+            v.nLon = nuova;
+        }
     } else {
-        const int extra = static_cast<int>(std::ceil(nLon / rapportoVoluto)) - static_cast<int>(nLat);
-        lat0 -= extra / 2;
-        lat1 += extra - extra / 2;
+        const int extra = static_cast<int>(std::ceil(nLon / rapportoVoluto)) - v.nLat();
+        v.lat0 -= extra / 2;
+        v.lat1 += extra - extra / 2;
+        // Se si esce dal reticolo si sposta la zona invece di tagliarla (così restano le proporzioni).
+        if (v.lat0 < 0) { v.lat1 -= v.lat0; v.lat0 = 0; }
+        if (v.lat1 > righePerColonna - 1) { v.lat0 -= v.lat1 - (righePerColonna - 1); v.lat1 = righePerColonna - 1; }
+        v.lat0 = qMax(0, v.lat0);
     }
-
-    // Se si esce dal reticolo, si sposta la zona invece di tagliarla (così restano le proporzioni).
-    auto rientra = [](int &v0, int &v1) {
-        if (v0 < 0) { v1 -= v0; v0 = 0; }
-        if (v1 > colonnePerRiga - 1) { v0 -= v1 - (colonnePerRiga - 1); v1 = colonnePerRiga - 1; }
-        v0 = qMax(0, v0);
-    };
-    rientra(lon0, lon1);
-    rientra(lat0, lat1);
-
-    da = Coordinate::fromRowCol(lon0, lat0);
-    a = Coordinate::fromRowCol(lon1, lat1);
 }
 
 void Mappa::avviaCaricamento(bool mostraClessidra) {
-    if (m_richiestaDa.isEmpty() || m_richiestaA.isEmpty())
+    if (!m_richiesta.valida())
         return;
 
-    QString da = m_richiestaDa;
-    QString a = m_richiestaA;
-    adattaAspetto(da, a);
+    Vista vista = m_richiesta;
+    adattaAspetto(vista);
 
     if (mostraClessidra) {
-        m_dati.reset();
-        m_cacheValida = false;
-        timer.start();
+        // La mappa attuale resta visibile, attenuata, finché arriva quella nuova.
+        if (!m_inCaricamento)
+            timer.start();
+        m_inCaricamento = true;
         m_animTimer->start();
         update();
     }
@@ -106,8 +141,7 @@ void Mappa::avviaCaricamento(bool mostraClessidra) {
     startLoaderThread();
 
     MatriceLoadRequest request;
-    request.locatoreDa = da;
-    request.locatoreA = a;
+    request.vista = vista;
     request.stato = stato;
     request.tipo = tipomappa;
     request.linee = *linee;
@@ -126,7 +160,7 @@ void Mappa::resizeEvent(QResizeEvent *event) {
     QWidget::resizeEvent(event);
     // Durante il ridimensionamento si allarga l'immagine attuale; a fine ridimensionamento
     // si ricarica la stessa zona con le nuove proporzioni, senza clessidra.
-    if (!m_richiestaDa.isEmpty())
+    if (m_richiesta.valida())
         m_resizeTimer->start();
 }
 
@@ -184,11 +218,9 @@ void Mappa::loaderLoop() {
             hasPendingRequest = false;
         }
 
-        QString primo;
-        QString ultimo;
-        std::shared_ptr<DatiMappa> nuoviDati = caricaMatriceDaDb(request, primo, ultimo);
+        std::shared_ptr<DatiMappa> nuoviDati = caricaMatriceDaDb(request);
 
-        MatriceLoadResult result{nuoviDati, primo, ultimo, request.locatoreDa, request.locatoreA, request.requestId};
+        MatriceLoadResult result{nuoviDati, request.vista, request.requestId};
 
         QMetaObject::invokeMethod(this, [this, result]() {
             {
@@ -200,13 +232,16 @@ void Mappa::loaderLoop() {
 
             m_dati = result.dati;
             m_cacheValida = false;
+            m_inCaricamento = false;
             m_animTimer->stop();
-            primoLocatore = result.primoLocatore;
-            ultimoLocatore = result.ultimoLocatore;
+            m_vista = result.vista;
+            m_lineeValide = false;
 
             update();
             emit matriceCaricata();
-            emit matriceDaA(result.locatoreDa, result.locatoreA);
+            // Lato ovest (a sud) e lato est (a nord): rimessi in setMatrice danno la stessa zona.
+            emit matriceDaA(Coordinate::fromRowCol(m_vista.lon0, m_vista.lat0),
+                            Coordinate::fromRowCol(m_vista.lonEst(), m_vista.lat1));
         }, Qt::QueuedConnection);
     }
 }
@@ -214,6 +249,7 @@ void Mappa::loaderLoop() {
 void Mappa::addLinea(const Linee l, bool refresh) {
     if (!linee->contains(l) && Coordinate::validaLocatore(l.locatore_da) && Coordinate::validaLocatore(l.locatore_a)) {
         linee->append(l);
+        m_lineeValide = false;
         if(refresh)
             update();
     }
@@ -221,12 +257,14 @@ void Mappa::addLinea(const Linee l, bool refresh) {
 
 void Mappa::delLinea(const Linee l) {
     if (linee->removeOne(l)) {
+        m_lineeValide = false;
         update();
     }
 }
 
 void Mappa::delAllLinee(bool refresh) {
     linee->clear();
+    m_lineeValide = false;
     if(refresh)
         update();
 }
@@ -240,29 +278,24 @@ void Mappa::setTipoMappa(tipoMappa t, bool ricarica) {
         update();
 }
 
-std::shared_ptr<Mappa::DatiMappa> Mappa::caricaMatriceDaDb(const MatriceLoadRequest &request, QString &primo, QString &ultimo) {
-    // Attenzione ai nomi: in Coordinate::toRowCol la "row" è l'indice di longitudine
-    // e la "col" è l'indice di latitudine. Nel database: id = lon * 4320 + lat.
-    int rowDa, colDa, rowA, colA;
-    Coordinate::toRowCol(request.locatoreDa, rowDa, colDa);
-    Coordinate::toRowCol(request.locatoreA, rowA, colA);
-
-    int rTop = qMax(rowDa, rowA);
-    int rBottom = qMin(rowDa, rowA);
-    int cLeft = qMin(colDa, colA);
-    int cRight = qMax(colDa, colA);
+std::shared_ptr<Mappa::DatiMappa> Mappa::caricaMatriceDaDb(const MatriceLoadRequest &request) {
+    // Nel database: id = lon * 4320 + lat. Ogni colonna a schermo è una longitudine
+    // (lon0 + j*passo) % 4320, quindi la zona può attraversare l'antimeridiano.
+    const Vista &vista = request.vista;
+    const int cLeft = vista.lat0;
+    const int cRight = vista.lat1;
 
     // Determina il numero totale di colonne e righe
-    int totalCols = cRight - cLeft + 1;
-    int totalRows = rTop - rBottom + 1;
+    const int totalCols = vista.nLat();
+    const int totalRows = vista.nLon;
 
     // Calcola il passo di riduzione per mantenere il numero di celle entro un limite.
-    const int maxCells = 250000;
-    const int maxAxis = 2000;
+    const int maxCells = request.maxCelle;
+    const int maxAxis = request.maxAsse;
     const double totalCells = static_cast<double>(totalCols) * static_cast<double>(totalRows);
     const double scale = (totalCells > maxCells) ? qSqrt(totalCells / maxCells) : 1.0;
 
-    auto calculateStep = [scale](int total) -> int {
+    auto calculateStep = [scale, maxAxis](int total) -> int {
         int step = qMax(1, static_cast<int>(qCeil(scale)));
         if (total / step > maxAxis) {
             step = qMax(step, static_cast<int>(qCeil(static_cast<double>(total) / maxAxis)));
@@ -272,9 +305,6 @@ std::shared_ptr<Mappa::DatiMappa> Mappa::caricaMatriceDaDb(const MatriceLoadRequ
 
     const int colStep = calculateStep(totalCols); // passo in latitudine
     const int rowStep = calculateStep(totalRows); // passo in longitudine
-
-    primo = Coordinate::fromRowCol(rBottom, cRight);
-    ultimo = Coordinate::fromRowCol(rTop, cLeft);
 
     const bool includeConfini = (
         request.tipo == tipoMappa::stati ||
@@ -295,7 +325,7 @@ std::shared_ptr<Mappa::DatiMappa> Mappa::caricaMatriceDaDb(const MatriceLoadRequ
     dati->dettaglio = gradiLon > 50 ? 0 : gradiLon > 12 ? 1 : gradiLon > 3 ? 2 : 3;
 
     const int righe = (cRight - cLeft) / colStep + 1;     // latitudine, da nord a sud
-    const int colonne = (rTop - rBottom) / rowStep + 1;   // longitudine, da ovest a est
+    const int colonne = (vista.nLon - 1) / rowStep + 1;   // longitudine, da ovest a est
     const int celle = righe * colonne;
     dati->righe = righe;
     dati->colonne = colonne;
@@ -329,7 +359,8 @@ std::shared_ptr<Mappa::DatiMappa> Mappa::caricaMatriceDaDb(const MatriceLoadRequ
             q->prepare(sql);
 
             for (int j = blocco.first; j < blocco.second; j++) {
-                const qint64 base = qint64(rBottom + j * rowStep) * GeoDB::Lato;
+                const int lon = (vista.lon0 + j * rowStep) % colonnePerRiga;
+                const qint64 base = qint64(lon) * GeoDB::Lato;
                 q->bindValue(0, base + cLeft);
                 q->bindValue(1, base + cRight);
                 q->bindValue(2, base + cRight);
@@ -410,13 +441,12 @@ std::shared_ptr<Mappa::DatiMappa> Mappa::caricaMatriceDaDb(const MatriceLoadRequ
 }
 
 bool Mappa::contiene(const QString &locatore) const {
-    if (!m_dati || primoLocatore.isEmpty() || !Coordinate::validaLocatore(locatore))
+    if (!m_dati || !m_vista.valida() || !Coordinate::validaLocatore(locatore))
         return false;
-    int lon, lat, lonP, latP, lonU, latU;
+    int lon, lat;
     Coordinate::toRowCol(locatore, lon, lat);
-    Coordinate::toRowCol(primoLocatore, lonP, latP);
-    Coordinate::toRowCol(ultimoLocatore, lonU, latU);
-    return lon >= qMin(lonP, lonU) && lon <= qMax(lonP, lonU) && lat >= qMin(latP, latU) && lat <= qMax(latP, latU);
+    const int daOvest = ((lon - m_vista.lon0) % colonnePerRiga + colonnePerRiga) % colonnePerRiga;
+    return daOvest < m_vista.nLon && lat >= m_vista.lat0 && lat <= m_vista.lat1;
 }
 
 QColor Mappa::calcolaColoreAltitudine(const float &altitudine) {
@@ -472,56 +502,116 @@ QColor Mappa::calcolaColoreAltitudine(const float &altitudine) {
 void Mappa::clessidra(QPainter &painter) {
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.fillRect(rect(), QColor(20, 50, 100));
 
-    float scale = 0.3f;
-    QPen outlinePen(QColor(204, 204, 204));
-    outlinePen.setWidthF(2.0f);
-    painter.setPen(outlinePen);
-    painter.setBrush(Qt::NoBrush);
+    // Ciclo: la sabbia scende per l'85% del tempo, poi la clessidra si capovolge.
+    const double ciclo = 2400.0;
+    const double fase = std::fmod(static_cast<double>(timer.elapsed()), ciclo) / ciclo;
+    const double scesa = fase < 0.85 ? fase / 0.85 : 1.0;
+    double angolo = 0.0;
+    if (fase >= 0.85) {
+        const double t = (fase - 0.85) / 0.15;
+        angolo = 180.0 * (t < 0.5 ? 2 * t * t : 1 - std::pow(-2 * t + 2, 2) / 2); // ease in-out
+    }
 
-    auto p1 = mapToWidget(-0.2f * scale, 0.5f * scale);
-    auto p2 = mapToWidget(0.2f * scale, 0.5f * scale);
-    auto p3 = mapToWidget(0.0f * scale, 0.0f * scale);
-    auto p4 = mapToWidget(-0.2f * scale, -0.5f * scale);
-    auto p5 = mapToWidget(0.2f * scale, -0.5f * scale);
-
-    painter.drawLine(p1, p2);
-    painter.drawLine(p1, p3);
-    painter.drawLine(p2, p3);
-    painter.drawLine(p4, p5);
-    painter.drawLine(p4, p3);
-    painter.drawLine(p5, p3);
-
-    int elapsed = timer.elapsed();
-    float totalTime = 3000.0f;
-    float progress = (elapsed % int(totalTime)) / totalTime / 2;
-
-    QColor sandTransparent(255, 204, 51, 77);
-    QColor sandOpaque(255, 204, 51, 204);
-
-    QPolygonF topLeft;
-    topLeft << mapToWidget(-0.2f * scale, 0.5f * scale)
-            << mapToWidget(0.0f * scale, (0.5f - progress) * scale)
-            << mapToWidget(0.0f * scale, 0.0f * scale);
-
-    QPolygonF topRight;
-    topRight << mapToWidget(0.0f * scale, (0.5f - progress) * scale)
-             << mapToWidget(0.2f * scale, 0.5f * scale)
-             << mapToWidget(0.0f * scale, 0.0f * scale);
-
-    QPolygonF bottom;
-    bottom << mapToWidget(-0.2f * scale, -0.5f * scale)
-           << mapToWidget(0.2f * scale, -0.5f * scale)
-           << mapToWidget(0.0f * scale, (-0.5f + progress) * scale);
-
+    // Riquadro al centro
+    const QRectF card(QPointF(width() / 2.0 - 70, height() / 2.0 - 78), QSizeF(140, 156));
     painter.setPen(Qt::NoPen);
-    painter.setBrush(sandOpaque);
-    painter.drawPolygon(topLeft);
-    painter.drawPolygon(topRight);
-    painter.setBrush(sandTransparent);
-    painter.drawPolygon(bottom);
+    painter.setBrush(QColor(0, 0, 0, 40));
+    painter.drawRoundedRect(card.translated(0, 3), 14, 14);
+    painter.setBrush(QColor(17, 34, 56, 215));
+    painter.drawRoundedRect(card, 14, 14);
 
+    painter.translate(card.center().x(), card.top() + 66);
+    painter.rotate(angolo);
+
+    const double W = 22, H = 40, collo = 2.6;
+    QPainterPath vetro;
+    vetro.moveTo(-W, -H);
+    vetro.lineTo(W, -H);
+    vetro.cubicTo(W, -H * 0.35, collo, -H * 0.18, collo, 0);
+    vetro.cubicTo(collo, H * 0.18, W, H * 0.35, W, H);
+    vetro.lineTo(-W, H);
+    vetro.cubicTo(-W, H * 0.35, -collo, H * 0.18, -collo, 0);
+    vetro.cubicTo(-collo, -H * 0.18, -W, -H * 0.35, -W, -H);
+    vetro.closeSubpath();
+
+    // Vetro
+    painter.setBrush(QColor(255, 255, 255, 28));
+    painter.drawPath(vetro);
+
+    // Sabbia
+    QLinearGradient sabbia(0, -H, 0, H);
+    sabbia.setColorAt(0.0, QColor(255, 214, 102));
+    sabbia.setColorAt(1.0, QColor(230, 160, 50));
+    painter.save();
+    painter.setClipPath(vetro);
+    painter.setBrush(sabbia);
+    const double sopra = H * 0.82 * (1.0 - scesa);
+    if (sopra > 0.5) {
+        // Superficie leggermente incavata al centro, dove la sabbia scende.
+        QPainterPath s;
+        s.moveTo(-W, -sopra);
+        s.quadTo(0, -sopra + qMin(sopra, 6.0), W, -sopra);
+        s.lineTo(W, 0);
+        s.lineTo(-W, 0);
+        s.closeSubpath();
+        painter.drawPath(s);
+    }
+    const double sotto = H * 0.82 * scesa;
+    if (sotto > 0.5) {
+        // Mucchietto con la punta al centro.
+        QPainterPath m;
+        m.moveTo(-W, H);
+        m.lineTo(-W, H - sotto * 0.55);
+        m.quadTo(0, H - sotto * 1.25, W, H - sotto * 0.55);
+        m.lineTo(W, H);
+        m.closeSubpath();
+        painter.drawPath(m);
+    }
+    if (scesa > 0.0 && scesa < 1.0 && angolo == 0.0) {
+        QPen filo(QColor(255, 205, 90));
+        filo.setWidthF(1.6);
+        painter.setPen(filo);
+        painter.drawLine(QPointF(0, -1), QPointF(0, H - sotto * 0.9));
+    }
+    painter.restore();
+
+    // Contorno e riflesso del vetro
+    QPen bordo(QColor(255, 255, 255, 200));
+    bordo.setWidthF(1.8);
+    painter.setPen(bordo);
+    painter.setBrush(Qt::NoBrush);
+    painter.drawPath(vetro);
+    QPen riflesso(QColor(255, 255, 255, 90));
+    riflesso.setWidthF(2.2);
+    riflesso.setCapStyle(Qt::RoundCap);
+    painter.setPen(riflesso);
+    QPainterPath r;
+    r.moveTo(-W + 5, -H + 6);
+    r.cubicTo(-W + 5, -H * 0.5, -W * 0.45, -H * 0.3, -W * 0.3, -H * 0.22);
+    painter.drawPath(r);
+
+    // Tappi di legno
+    QLinearGradient legno(0, -4, 0, 4);
+    legno.setColorAt(0.0, QColor(150, 105, 70));
+    legno.setColorAt(1.0, QColor(95, 62, 40));
+    painter.setPen(Qt::NoPen);
+    for (double y : {-H - 3.5, H + 3.5}) {
+        painter.save();
+        painter.translate(0, y);
+        painter.setBrush(legno);
+        painter.drawRoundedRect(QRectF(-W - 7, -4, 2 * W + 14, 8), 3, 3);
+        painter.restore();
+    }
+    painter.restore();
+
+    // Scritta
+    painter.save();
+    painter.setPen(QColor(230, 236, 245));
+    QFont f = painter.font();
+    f.setPointSizeF(f.pointSizeF() * 0.95);
+    painter.setFont(f);
+    painter.drawText(QRectF(card.left(), card.bottom() - 34, card.width(), 26), Qt::AlignCenter, tr("Caricamento…"));
     painter.restore();
 }
 
@@ -532,29 +622,14 @@ QPointF Mappa::mapToWidget(float xNorm, float yNorm) const {
 }
 
 QString Mappa::calcolaLocatoreMouse(QMouseEvent *event) {
-    QPointF pos = event->position();
-    float mouseX = (2.0f * pos.x() / this->width()) - 1.0f;
-    float mouseY = 1.0f - (2.0f * pos.y() / this->height());
-
-    int xprimo, yprimo, xultimo, yultimo, xdiviso, ydiviso;
-    Coordinate::toRowCol(primoLocatore, xprimo, yprimo);
-    Coordinate::toRowCol(ultimoLocatore, xultimo, yultimo);
-
-    xdiviso = xultimo - xprimo + 1;
-    ydiviso = yprimo - yultimo + 1;
-
-    if(xdiviso == 0)
-        xdiviso = 1;
-
-    if(ydiviso == 0)
-        ydiviso = 1;
-
-    float col = (mouseX + 1.0f) / 2 * xdiviso;
-    float row = (mouseY + 1.0f) / 2 * ydiviso;
-
-    //qDebug() << xprimo << yprimo << xultimo << yultimo << col << row << cellWidth << cellHeight << primoLocatore << ultimoLocatore << mouseX << mouseY << Coordinate::fromRowCol(xprimo + col, yultimo + row);
-
-    return Coordinate::fromRowCol(xprimo + col, yultimo + row);
+    if (!m_vista.valida() || width() <= 0 || height() <= 0)
+        return QString();
+    const QPointF pos = event->position();
+    const double fx = qBound(0.0, pos.x() / width(), 1.0);
+    const double fy = qBound(0.0, 1.0 - pos.y() / height(), 1.0);
+    const int daOvest = qMin(m_vista.nLon - 1, static_cast<int>(fx * m_vista.nLon));
+    const int lat = qMin(m_vista.lat1, m_vista.lat0 + static_cast<int>(fy * m_vista.nLat()));
+    return Coordinate::fromRowCol((m_vista.lon0 + daOvest) % colonnePerRiga, lat);
 }
 
 void Mappa::mousePressEvent(QMouseEvent *event) {
@@ -582,115 +657,92 @@ void Mappa::mouseDoubleClickEvent(QMouseEvent *event) {
 }
 
 void Mappa::adattaMappaLinee() {
-    int x1, y1, x2, y2;
-    x1 = colonnePerRiga;
-    y1 = righePerColonna;
-    x2 = 0;
-    y2 = 0;
+    QVector<int> lon;
+    int latMin = righePerColonna, latMax = -1;
+    for (const Linee &l : *linee) {
+        for (const QString &loc : {l.locatore_da, l.locatore_a}) {
+            if (!Coordinate::validaLocatore(loc))
+                continue;
+            int x, y;
+            Coordinate::toRowCol(loc, x, y);
+            lon.append(x);
+            latMin = qMin(latMin, y);
+            latMax = qMax(latMax, y);
+        }
+    }
+    if (lon.isEmpty())
+        return;
 
-    for(int i = 0; i < linee->count(); i++) {
-        int xora, yora;
-        Coordinate::toRowCol(linee->at(i).locatore_da, xora, yora);
-        if(xora < x1)
-            x1 = xora;
-        if(yora < y1)
-            y1 = yora;
-        if(xora > x2)
-            x2 = xora;
-        if(yora > y2)
-            y2 = yora;
-        Coordinate::toRowCol(linee->at(i).locatore_a, xora, yora);
-        if(xora < x1)
-            x1 = xora;
-        if(yora < y1)
-            y1 = yora;
-        if(xora > x2)
-            x2 = xora;
-        if(yora > y2)
-            y2 = yora;
+    // La zona più stretta che contiene tutte le longitudini: si lascia fuori il buco
+    // più grande fra due longitudini vicine, anche quello che attraversa l'antimeridiano.
+    std::sort(lon.begin(), lon.end());
+    int inizio = lon.first();
+    int buco = lon.first() + colonnePerRiga - lon.last();
+    for (int i = 1; i < lon.size(); i++) {
+        if (lon[i] - lon[i - 1] > buco) {
+            buco = lon[i] - lon[i - 1];
+            inizio = lon[i];
+        }
     }
 
-    QString loc1 = Coordinate::fromRowCol(x1, y1);
-    QString loc2 = Coordinate::fromRowCol(x2, y2);
-
-    int offset = 50;
-
-    setMatrice(Coordinate::calcolaCoordinate(loc1, -offset, -offset), Coordinate::calcolaCoordinate(loc2, offset, offset));
+    const int margine = 50;
+    Vista v;
+    v.nLon = qMin(colonnePerRiga, colonnePerRiga - buco + 1 + 2 * margine);
+    v.lon0 = ((inizio - margine) % colonnePerRiga + colonnePerRiga) % colonnePerRiga;
+    v.lat0 = qMax(0, latMin - margine);
+    v.lat1 = qMin(righePerColonna - 1, latMax + margine);
+    m_richiesta = v;
+    avviaCaricamento(true);
 }
 
-QPair<float, float> Mappa::bezier(float t, const QVector<QPair<float, float>>& controlPoints) {
-    int n = controlPoints.size() - 1; // Grado della curva
-    float x = 0.0f;
-    float y = 0.0f;
-
-    for (int i = 0; i <= n; ++i) {
-        float binomial = tgamma(n + 1) / (tgamma(i + 1) * tgamma(n - i + 1)); // Coefficiente binomiale
-        float coefficient = binomial * std::pow(1 - t, n - i) * std::pow(t, i);
-        x += coefficient * controlPoints[i].first;
-        y += coefficient * controlPoints[i].second;
-    }
-
-    return qMakePair(x, y);
-}
-
-void Mappa::drawPin(QPainter &painter, float x, float y) {
+void Mappa::disegnaPerno(QPainter &painter, const QPointF &punta) {
+    // Perno a goccia con la punta sul locatore, dimensione fissa in pixel.
+    const double R = 7.0;
+    const QPointF testa(punta.x(), punta.y() - 16.0);
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing, true);
-    QPointF base = mapToWidget(x, y);
 
-    float triangleSize = 0.05f;
-    float borderWidth = 2.0f;
+    // Ombra appoggiata a terra
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(0, 0, 0, 45));
+    painter.drawEllipse(QPointF(punta.x() + 2.5, punta.y()), 6.5, 2.4);
+    painter.setBrush(QColor(0, 0, 0, 35));
+    painter.drawEllipse(QPointF(punta.x() + 2.0, punta.y()), 3.5, 1.4);
 
-    QPointF left = mapToWidget(x - triangleSize / 4, y + triangleSize);
-    QPointF right = mapToWidget(x + triangleSize / 4, y + triangleSize);
-    QPointF mid = mapToWidget(x, y + triangleSize / 2);
+    QPainterPath goccia;
+    goccia.moveTo(punta);
+    goccia.cubicTo(punta.x() - 1.5, punta.y() - 5.0, testa.x() - R, testa.y() + 6.0, testa.x() - R, testa.y());
+    goccia.arcTo(QRectF(testa.x() - R, testa.y() - R, 2 * R, 2 * R), 180, -180);
+    goccia.cubicTo(testa.x() + R, testa.y() + 6.0, punta.x() + 1.5, punta.y() - 5.0, punta.x(), punta.y());
+    goccia.closeSubpath();
 
-    QPen borderPen(QColor(0, 0, 0, 204));
-    borderPen.setWidthF(borderWidth);
-    painter.setPen(borderPen);
-    painter.setBrush(Qt::NoBrush);
-    QPolygonF border;
-    border << base << left << mid << right;
-    painter.drawPolygon(border);
+    QLinearGradient colore(testa.x() - R, testa.y() - R, testa.x() + R, punta.y());
+    colore.setColorAt(0.0, QColor(255, 107, 107));
+    colore.setColorAt(1.0, QColor(196, 30, 45));
+    QPen bordo(QColor(110, 10, 20, 220));
+    bordo.setWidthF(1.0);
+    painter.setPen(bordo);
+    painter.setBrush(colore);
+    painter.drawPath(goccia);
 
     painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor(255, 0, 0, 204));
-    QPolygonF tri1;
-    tri1 << base << mid << right;
-    painter.drawPolygon(tri1);
-
-    painter.setBrush(QColor(255, 0, 0, 128));
-    QPolygonF tri2;
-    tri2 << base << left << mid;
-    painter.drawPolygon(tri2);
-
+    painter.setBrush(Qt::white);
+    painter.drawEllipse(testa, 2.8, 2.8);
     painter.restore();
 }
 
-void Mappa::drawLine(QPainter &painter, float x1f, float y1f, float x2f, float y2f) {
+void Mappa::disegnaStazione(QPainter &painter, const QPointF &centro) {
+    // La propria stazione: cerchio bianco con bordo scuro e centro rosso.
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing, true);
-    QPen pen(QColor(200, 0, 0, 64));
-    pen.setWidthF(2.0f);
-    painter.setPen(pen);
-
-    float controlX;
-    float controlY;
-    if (x2f > x1f) {
-        controlX = (x1f + x2f) / 2 - std::abs(x2f - x1f) / 4;
-        controlY = (y1f + y2f) / 2 + std::abs(y2f - y1f) / 2;
-    } else {
-        controlX = (x1f + x2f) / 2 + std::abs(x2f - x1f) / 4;
-        controlY = (y1f + y2f) / 2 + std::abs(y2f - y1f) / 2;
-    }
-
-    QPointF p1 = mapToWidget(x1f, y1f);
-    QPointF p2 = mapToWidget(controlX, controlY);
-    QPointF p3 = mapToWidget(x2f, y2f);
-
-    QPainterPath path(p1);
-    path.quadTo(p2, p3);
-    painter.drawPath(path);
+    QPen bordo(QColor(60, 20, 30));
+    bordo.setWidthF(1.4);
+    painter.setPen(bordo);
+    painter.setBrush(Qt::white);
+    painter.drawEllipse(centro, 5.0, 5.0);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(214, 40, 57));
+    painter.drawEllipse(centro, 2.3, 2.3);
     painter.restore();
 }
 
@@ -786,21 +838,24 @@ QVector<QRgb> Mappa::calcolaColori(const DatiMappa &dati, tipoMappa tipo) {
 }
 
 void Mappa::costruisciCache() {
-    const DatiMappa &d = *m_dati;
-    const int rows = d.righe;
-    const int cols = d.colonne;
-
     const qreal dpr = devicePixelRatioF();
-    const int larghezzaPx = qMax(1, qRound(width() * dpr));
-    const int altezzaPx = qMax(1, qRound(height() * dpr));
-
-    m_cache = QImage(larghezzaPx, altezzaPx, QImage::Format_RGB32);
+    const QSize px(qMax(1, qRound(width() * dpr)), qMax(1, qRound(height() * dpr)));
+    m_cache = disegnaCelle(*m_dati, tipomappa, px, qMax(1, qRound(dpr)));
     m_cache.setDevicePixelRatio(dpr);
-    m_cache.fill(QColor(108, 210, 231));
     m_cacheTipo = tipomappa;
     m_cacheValida = true;
+}
 
-    const QVector<QRgb> colori = calcolaColori(d, tipomappa);
+QImage Mappa::disegnaCelle(const DatiMappa &d, tipoMappa tipo, const QSize &px, int spessore) {
+    const int rows = d.righe;
+    const int cols = d.colonne;
+    const int larghezzaPx = px.width();
+    const int altezzaPx = px.height();
+
+    QImage img(larghezzaPx, altezzaPx, QImage::Format_RGB32);
+    img.fill(QColor(108, 210, 231));
+
+    const QVector<QRgb> colori = calcolaColori(d, tipo);
 
     // Bordi di ogni cella in pixel reali, calcolati una volta sola.
     QVector<int> xs(cols + 1);
@@ -812,14 +867,14 @@ void Mappa::costruisciCache() {
 
     // Riempie le celle direttamente nei pixel: una riga di pixel per riga di celle,
     // poi copiata sulle altre righe di pixel della stessa cella.
-    const qsizetype bytesRiga = m_cache.bytesPerLine();
+    const qsizetype bytesRiga = img.bytesPerLine();
     for (int r = 0; r < rows; r++) {
         const int y0 = ys[r];
         const int y1 = ys[r + 1];
         if (y1 <= y0)
             continue;
 
-        QRgb *linea = reinterpret_cast<QRgb *>(m_cache.scanLine(y0));
+        QRgb *linea = reinterpret_cast<QRgb *>(img.scanLine(y0));
         bool qualcosa = false;
         for (int c = 0; c < cols; c++) {
             const int idx = d.indice(r, c);
@@ -833,24 +888,24 @@ void Mappa::costruisciCache() {
 
         if (qualcosa) {
             for (int y = y0 + 1; y < y1; y++)
-                std::memcpy(m_cache.scanLine(y), linea, bytesRiga);
+                std::memcpy(img.scanLine(y), linea, bytesRiga);
         }
     }
 
-    // Griglia leggera e confini dei gruppi, in coordinate logiche come prima.
+    // Griglia leggera e confini dei gruppi, in pixel dell'immagine.
     const bool griglia = cols <= 110;
     const bool useGroupBorders = (
-        tipomappa == tipoMappa::stati ||
-        tipomappa == tipoMappa::regioni ||
-        tipomappa == tipoMappa::provincie ||
-        tipomappa == tipoMappa::comuni
+        tipo == tipoMappa::stati ||
+        tipo == tipoMappa::regioni ||
+        tipo == tipoMappa::provincie ||
+        tipo == tipoMappa::comuni
     );
 
     if (!griglia && !useGroupBorders)
-        return;
+        return img;
 
-    const double cellWidth = width() / static_cast<double>(cols);
-    const double cellHeight = height() / static_cast<double>(rows);
+    const double cellWidth = larghezzaPx / static_cast<double>(cols);
+    const double cellHeight = altezzaPx / static_cast<double>(rows);
     auto cellRect = [&](int row, int col) {
         const int left = static_cast<int>(std::floor(col * cellWidth));
         const int right = static_cast<int>(std::floor((col + 1) * cellWidth));
@@ -862,7 +917,7 @@ void Mappa::costruisciCache() {
         return row >= 0 && row < rows && col >= 0 && col < cols && d.presente(d.indice(row, col));
     };
 
-    const int livello = useGroupBorders ? static_cast<int>(tipomappa) - static_cast<int>(tipoMappa::stati) : 0;
+    const int livello = useGroupBorders ? static_cast<int>(tipo) - static_cast<int>(tipoMappa::stati) : 0;
     auto sameGroup = [&](int r1, int c1, int r2, int c2) -> bool {
         if (!presente(r1, c1) || !presente(r2, c2))
             return false;
@@ -907,22 +962,24 @@ void Mappa::costruisciCache() {
         }
     }
 
-    QPainter painter(&m_cache);
+    QPainter painter(&img);
     painter.setRenderHint(QPainter::Antialiasing, false);
 
     if (!lineeGriglia.isEmpty()) {
         QPen pen(QColor(0, 0, 0, 13));
-        pen.setWidthF(1.0f);
+        pen.setWidth(spessore);
         painter.setPen(pen);
         painter.drawLines(lineeGriglia);
     }
 
     if (!lineeConfini.isEmpty()) {
         QPen borderPen(QColor(0x80, 0x80, 0x80));
-        borderPen.setWidthF(1.0f);
+        borderPen.setWidth(spessore);
         painter.setPen(borderPen);
         painter.drawLines(lineeConfini);
     }
+    painter.end();
+    return img;
 }
 
 void Mappa::paintEvent(QPaintEvent *event) {
@@ -946,69 +1003,182 @@ void Mappa::paintEvent(QPaintEvent *event) {
 
     painter.drawImage(QPoint(0, 0), m_cache);
 
-    if(!primoLocatore.isEmpty()) {
-        painter.setRenderHint(QPainter::Antialiasing, true);
-        int primox, primoy,ultimox, ultimoy, collen, rowlen;
-        Coordinate::toRowCol(primoLocatore, primox, primoy);
-        Coordinate::toRowCol(ultimoLocatore, ultimox, ultimoy);
-
-        collen = ultimox - primox;
-        rowlen = primoy - ultimoy;
-
-        for (const Linee& linea : *linee) {
-            int x1, y1, x2, y2;
-            float x1f, x2f, y1f, y2f;
-
-            Coordinate::toRowCol(linea.locatore_da, x1, y1);
-            Coordinate::toRowCol(linea.locatore_a, x2, y2);
-
-            x1f = static_cast<float>(x1 - primox) / collen;
-            y1f = static_cast<float>(y1 - ultimoy) / rowlen;
-
-            x1f = x1f * 2 - 1;
-            y1f = y1f * 2 - 1;
-
-            x2f = static_cast<float>(x2 - primox) / collen;
-            y2f = static_cast<float>(y2 - ultimoy) / rowlen;
-
-            x2f = x2f * 2 - 1;
-            y2f = y2f * 2 - 1;
-
-            drawLine(painter, x1f, y1f, x2f, y2f);
-
-            drawPin(painter, x2f, y2f);
-
-        }
+    if (m_vista.valida() && !linee->isEmpty()) {
+        if (!m_lineeValide || m_lineeCache.size() != m_cache.size())
+            costruisciLinee();
+        painter.drawImage(QPoint(0, 0), m_lineeCache);
     }
+
+    if (m_inCaricamento) {
+        painter.fillRect(rect(), QColor(255, 255, 255, 70));
+        clessidra(painter);
+    }
+}
+
+void Mappa::costruisciLinee() {
+    const qreal dpr = devicePixelRatioF();
+    m_lineeCache = QImage(qMax(1, qRound(width() * dpr)), qMax(1, qRound(height() * dpr)), QImage::Format_ARGB32_Premultiplied);
+    m_lineeCache.setDevicePixelRatio(dpr);
+    m_lineeCache.fill(Qt::transparent);
+    m_lineeValide = true;
+    disegnaLinee(m_lineeCache);
+}
+
+void Mappa::disegnaLinee(QImage &dest) {
+    const qreal dpr = dest.devicePixelRatio();
+    const QSize dimensione = dest.size();
+
+    const double larghezza = qMax(1, m_vista.nLon - 1);
+    const double altezza = qMax(1, m_vista.nLat() - 1);
+    const double centro = m_vista.lon0 + (m_vista.nLon - 1) / 2.0;
+
+    QVector<QPainterPath> archi;
+    QVector<QPair<QPointF, double>> frecce; // punto a metà arco e direzione
+    QVector<QPointF> stazioni;
+    QVector<QPointF> perni;
+    QSet<quint64> visti;
+    auto nuovo = [&visti](const QPointF &p, quint64 tipo) {
+        const quint64 k = (tipo << 62) ^ (quint64(quint32(qRound(p.x()) + 100000)) << 31) ^ quint32(qRound(p.y()) + 100000);
+        if (visti.contains(k))
+            return false;
+        visti.insert(k);
+        return true;
+    };
+
+    for (const Linee& linea : *linee) {
+        int x1, y1, x2, y2;
+        Coordinate::toRowCol(linea.locatore_da, x1, y1);
+        Coordinate::toRowCol(linea.locatore_a, x2, y2);
+
+        // Il percorso più corto, anche attraverso l'antimeridiano, spostato di
+        // un giro intero se così cade più vicino al centro della vista.
+        const double lon1 = x1;
+        const double lon2 = lonVicina(x2, lon1);
+        const double meta = (lon1 + lon2) / 2.0;
+        const double spostamento = lonVicina(meta, centro) - meta;
+
+        const QPointF p1 = mapToWidget(static_cast<float>((lon1 + spostamento - m_vista.lon0) / larghezza * 2.0 - 1.0),
+                                       static_cast<float>((y1 - m_vista.lat0) / altezza * 2.0 - 1.0));
+        const QPointF p2 = mapToWidget(static_cast<float>((lon2 + spostamento - m_vista.lon0) / larghezza * 2.0 - 1.0),
+                                       static_cast<float>((y2 - m_vista.lat0) / altezza * 2.0 - 1.0));
+
+        if (nuovo(p1, 1))
+            stazioni.append(p1);
+        if (nuovo(p2, 2))
+            perni.append(p2);
+
+        const QPointF d = p2 - p1;
+        const double lunghezza = std::hypot(d.x(), d.y());
+        if (lunghezza < 2.0)
+            continue;
+        // Arco che si alza sempre verso nord (in alto), come le rotte sulle carte.
+        QPointF normale(-d.y() / lunghezza, d.x() / lunghezza);
+        if (normale.y() > 0 || (qFuzzyIsNull(normale.y()) && normale.x() < 0))
+            normale = -normale;
+        const QPointF controllo = (p1 + p2) / 2.0 + normale * (lunghezza * 0.2);
+        QPainterPath arco(p1);
+        arco.quadTo(controllo, p2);
+        archi.append(arco);
+        if (lunghezza > 60.0)
+            frecce.append(qMakePair(arco.pointAtPercent(0.55), arco.angleAtPercent(0.55)));
+    }
+
+    QPainter painter(&dest);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    if (!archi.isEmpty()) {
+        // Tratti opachi su uno strato, appoggiato poi con un po' di trasparenza: un tratto
+        // largo e semitrasparente in Qt costa ~20 ms per linea, così meno di 1 ms.
+        QImage strato(dimensione, QImage::Format_ARGB32_Premultiplied);
+        strato.setDevicePixelRatio(dpr);
+        strato.fill(Qt::transparent);
+        {
+            QPainter p(&strato);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.setBrush(Qt::NoBrush);
+            QPen alone(QColor(255, 255, 255));
+            alone.setWidthF(4.5);
+            alone.setCapStyle(Qt::RoundCap);
+            p.setPen(alone);
+            for (const QPainterPath &a : archi)
+                p.drawPath(a);
+            QPen tratto(QColor(214, 40, 57));
+            tratto.setWidthF(2.0);
+            tratto.setCapStyle(Qt::RoundCap);
+            p.setPen(tratto);
+            for (const QPainterPath &a : archi)
+                p.drawPath(a);
+
+            // Freccia della direzione a metà arco
+            QPen bordoFreccia(QColor(255, 255, 255));
+            bordoFreccia.setWidthF(1.2);
+            bordoFreccia.setJoinStyle(Qt::RoundJoin);
+            p.setPen(bordoFreccia);
+            p.setBrush(QColor(214, 40, 57));
+            for (const auto &f : frecce) {
+                p.save();
+                p.translate(f.first);
+                p.rotate(-f.second);
+                QPolygonF punta;
+                punta << QPointF(8, 0) << QPointF(-5, -6) << QPointF(-2, 0) << QPointF(-5, 6);
+                p.drawPolygon(punta);
+                p.restore();
+            }
+        }
+        painter.setOpacity(0.85);
+        painter.drawImage(QPoint(0, 0), strato);
+        painter.setOpacity(1.0);
+    }
+
+    for (const QPointF &s : stazioni)
+        disegnaStazione(painter, s);
+    for (const QPointF &p : perni)
+        disegnaPerno(painter, p);
+}
+
+QImage Mappa::screenshotAltaRisoluzione() {
+    if (!m_dati || !m_vista.valida() || width() <= 0 || height() <= 0)
+        return QImage();
+
+    // Fino a 4 volte la dimensione a schermo, senza superare ~16 milioni di pixel.
+    const double massimoPixel = 16.0e6;
+    const double scala = qBound(1.0, std::sqrt(massimoPixel / (double(width()) * height())), 4.0);
+    const QSize px(qRound(width() * scala), qRound(height() * scala));
+
+    // Stessa zona, con fino a una cella per pixel (al massimo 8 milioni di celle).
+    MatriceLoadRequest request;
+    request.vista = m_vista;
+    request.stato = stato;
+    request.tipo = tipomappa;
+    request.linee = *linee;
+    request.maxCelle = qMin(8000000, px.width() * px.height());
+    request.maxAsse = qMax(px.width(), px.height());
+    request.requestId = 0;
+
+    QFutureWatcher<std::shared_ptr<DatiMappa>> osservatore;
+    QEventLoop attesa;
+    connect(&osservatore, &QFutureWatcherBase::finished, &attesa, &QEventLoop::quit);
+    osservatore.setFuture(QtConcurrent::run([this, request]() { return caricaMatriceDaDb(request); }));
+    if (!osservatore.isFinished())
+        attesa.exec(QEventLoop::ExcludeUserInputEvents);
+    const std::shared_ptr<DatiMappa> dati = osservatore.result();
+    if (!dati || dati->righe == 0 || dati->colonne == 0)
+        return QImage();
+
+    // Confini spessi come a schermo, in proporzione.
+    QImage img = disegnaCelle(*dati, tipomappa, px, qMax(1, qRound(scala)));
+    img.setDevicePixelRatio(scala);
+    if (!linee->isEmpty())
+        disegnaLinee(img);
+    img.setDevicePixelRatio(1.0);
+    return img;
 }
 
 void Mappa::reload() {
     // Ricarica la stessa zona (dopo una modifica di colori o celle) senza clessidra.
-    if (m_richiestaDa.isEmpty()) {
-        m_richiestaDa = primoLocatore;
-        m_richiestaA = ultimoLocatore;
-    }
+    if (!m_richiesta.valida())
+        m_richiesta = m_vista;
     avviaCaricamento(false);
-}
-
-bool Mappa::trovaStRePrCo(const Coordinate & dove, const Coordinate & cerca, tipoMappa tipoRicerca) const {
-    bool trovato = true;
-
-    if(tipoRicerca == tipoMappa::stati || tipoRicerca == tipoMappa::regioni || tipoRicerca == tipoMappa::provincie || tipoRicerca == tipoMappa::comuni) {
-        trovato = trovato && dove.getStato() == cerca.getStato();
-        if(tipoRicerca == tipoMappa::regioni || tipoRicerca == tipoMappa::provincie || tipoRicerca == tipoMappa::comuni) {
-            trovato = trovato && dove.getRegione() == cerca.getRegione();
-            if(tipoRicerca == tipoMappa::provincie || tipoRicerca == tipoMappa::comuni) {
-                trovato = trovato && dove.getProvincia() == cerca.getProvincia();
-                if(tipoRicerca == tipoMappa::comuni) {
-                    trovato = trovato && dove.getComune() == cerca.getComune();
-                }
-            }
-        }
-    } else
-        return false;
-
-    return trovato;
 }
 
 QString Mappa::getStato() const {

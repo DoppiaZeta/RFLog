@@ -836,14 +836,17 @@ void MainWindow::setGeografica() {
 }
 
 void MainWindow::mappaScreenshot() {
-    // Cattura il contenuto del widget come QImage
-    QImage screenshot = mappa->grab().toImage();
+    // La zona mostrata ridisegnata ad alta risoluzione, non i pixel dello schermo.
+    statusBar()->showMessage(tr("Preparazione dello screenshot ad alta risoluzione…"));
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    QImage screenshot = mappa->screenshotAltaRisoluzione();
+    QApplication::restoreOverrideCursor();
+    if (screenshot.isNull())
+        screenshot = mappa->grab().toImage(); // mappa non ancora caricata
 
-    // Ottieni l'istanza degli appunti di sistema
-    QClipboard *clipboard = QGuiApplication::clipboard();
-
-    // Copia l'immagine negli appunti
-    clipboard->setImage(screenshot);
+    QGuiApplication::clipboard()->setImage(screenshot);
+    statusBar()->showMessage(tr("Screenshot della mappa (%1 × %2 pixel) copiato negli appunti")
+                                 .arg(screenshot.width()).arg(screenshot.height()), 8000);
 }
 
 /*
@@ -1132,11 +1135,8 @@ void MainWindow::locatoreDaMappaDPPCLK(QString loc) {
 void MainWindow::centraDaLocatore() {
     QString loc = mappaConfig->locatoreCentra->text().trimmed().toUpper();
     if(Coordinate::validaLocatore(loc)) {
-        QString lato1, lato2;
-        int offset = mappaConfig->locatoreOffset->value() / 2;
-        lato1 = Coordinate::calcolaCoordinate(loc, -offset, -offset);
-        lato2 = Coordinate::calcolaCoordinate(loc, offset, offset);
-        setMatriceConAspect(lato1, lato2);
+        // A est e a ovest la mappa gira: centrando vicino ai 180° si vede l'altra sponda.
+        mappa->centraSu(loc, mappaConfig->locatoreOffset->value() / 2);
     }
 }
 
