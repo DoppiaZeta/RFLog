@@ -12,7 +12,7 @@ RFLog nasce con l’obiettivo di unire la gestione dei QSO all’analisi geograf
 
 Pacchetti pronti, compilati automaticamente da GitHub Actions a ogni modifica ([release](https://github.com/DoppiaZeta/RFLog/releases/tag/ultima)):
 
-- [RFLog-x86_64.AppImage](https://github.com/DoppiaZeta/RFLog/releases/download/ultima/RFLog-x86_64.AppImage): qualsiasi Linux recente su PC (Ubuntu 22.04+, Mint, Fedora, Arch...): `chmod +x RFLog-x86_64.AppImage` e avvialo; [aarch64](https://github.com/DoppiaZeta/RFLog/releases/download/ultima/RFLog-aarch64.AppImage) per ARM 64 bit
+- [RFLog-x86_64.AppImage](https://github.com/DoppiaZeta/RFLog/releases/download/ultima/RFLog-x86_64.AppImage): qualsiasi Linux recente su PC (Ubuntu 22.04+, Mint, Fedora, Arch...): `chmod +x RFLog-x86_64.AppImage` e avvialo; [aarch64](https://github.com/DoppiaZeta/RFLog/releases/download/ultima/RFLog-aarch64.AppImage) per ARM 64 bit (Ubuntu 24.04+)
 - [rflog_amd64.deb](https://github.com/DoppiaZeta/RFLog/releases/download/ultima/rflog_amd64.deb): Debian 13 e derivate, PC x86-64
 - [rflog_arm64.deb](https://github.com/DoppiaZeta/RFLog/releases/download/ultima/rflog_arm64.deb): Debian 13 e derivate su ARM 64 bit (Raspberry Pi OS trixie)
 - [RFLog-windows-x64.zip](https://github.com/DoppiaZeta/RFLog/releases/download/ultima/RFLog-windows-x64.zip): Windows 10/11 64 bit, scompatta e avvia `RFLog.exe`

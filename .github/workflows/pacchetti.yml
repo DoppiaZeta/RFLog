@@ -97,10 +97,11 @@ jobs:
             qthost: linux
             qtarch: linux_gcc_64
           - arch: aarch64
-            runner: ubuntu-22.04-arm
+            # il Qt ufficiale per ARM vuole glibc 2.38: si compila su 24.04 (va da Ubuntu 24.04 in su)
+            runner: ubuntu-24.04-arm
             qthost: linux_arm64
             qtarch: linux_gcc_arm64
-    # Ubuntu 22.04 (glibc 2.35): l'AppImage gira su questa e sulle distribuzioni più recenti
+    # Ubuntu 22.04 (glibc 2.35) per PC: l'AppImage gira su questa e sulle distribuzioni più recenti
     runs-on: ${{ matrix.runner }}
     env:
       APPIMAGE_EXTRACT_AND_RUN: 1   # gli AppImage di linuxdeploy senza FUSE
@@ -321,7 +322,7 @@ jobs:
           NOTE="Versione $VERSIONE, compilata automaticamente dal commit ${GITHUB_SHA::7}.
 
           - **RFLog-x86_64.AppImage**: qualsiasi Linux recente su PC (Ubuntu 22.04+, Mint, Fedora, Arch...): \`chmod +x\` e avvia
-          - **RFLog-aarch64.AppImage**: lo stesso per Linux su ARM 64 bit
+          - **RFLog-aarch64.AppImage**: Linux recente su ARM 64 bit (Ubuntu 24.04+, Fedora, Arch...)
           - **rflog_amd64.deb**: Debian 13 (trixie) e derivate, PC x86-64
           - **rflog_arm64.deb**: Debian 13 e derivate su ARM 64 bit (Raspberry Pi OS trixie)
           - **RFLog-windows-x64.zip**: Windows 10/11 64 bit, scompatta e avvia RFLog.exe
