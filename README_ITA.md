@@ -15,6 +15,7 @@ Pacchetti pronti, compilati automaticamente da GitHub Actions a ogni modifica ([
 - [rflog_amd64.deb](https://github.com/DoppiaZeta/RFLog/releases/download/ultima/rflog_amd64.deb): Debian 13 e derivate, PC x86-64
 - [rflog_arm64.deb](https://github.com/DoppiaZeta/RFLog/releases/download/ultima/rflog_arm64.deb): Debian 13 e derivate su ARM 64 bit (Raspberry Pi OS trixie)
 - [RFLog-windows-x64.zip](https://github.com/DoppiaZeta/RFLog/releases/download/ultima/RFLog-windows-x64.zip): Windows 10/11 64 bit, scompatta e avvia `RFLog.exe`
+- [RFLog-macos.dmg](https://github.com/DoppiaZeta/RFLog/releases/download/ultima/RFLog-macos.dmg): macOS 14 o successivo su Apple Silicon; non è firmato da Apple, quindi la prima volta tasto destro su RFLog e Apri
 
 Su Linux: `sudo apt install ./rflog_amd64.deb`, poi avvia `rflog`.
 

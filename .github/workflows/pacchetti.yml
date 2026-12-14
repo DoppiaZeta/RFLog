@@ -1,8 +1,9 @@
-# Compila RFLog per Linux (pacchetti .deb amd64 e arm64) e Windows (.zip), li prova
+# Compila RFLog per Linux (pacchetti .deb amd64 e arm64), Windows (.zip) e macOS (.dmg), li prova
 # e li pubblica nella release "ultima" del repository, sempre con gli stessi nomi:
 #   https://github.com/DoppiaZeta/RFLog/releases/download/ultima/rflog_amd64.deb
 #   https://github.com/DoppiaZeta/RFLog/releases/download/ultima/rflog_arm64.deb
 #   https://github.com/DoppiaZeta/RFLog/releases/download/ultima/RFLog-windows-x64.zip
+#   https://github.com/DoppiaZeta/RFLog/releases/download/ultima/RFLog-macos.dmg
 # Il database dei nominativi è quello aggiornato ogni notte sul sito in3kgw.it.
 name: Pacchetti
 
@@ -157,8 +158,70 @@ jobs:
           name: windows
           path: RFLog-windows-x64.zip
 
+  macos:
+    needs: versione
+    runs-on: macos-14   # Apple Silicon (M1 e successivi)
+    steps:
+      - uses: actions/checkout@v4
+      - name: Strumenti
+        run: brew install qt xz
+      - name: Database dei nominativi più recente
+        run: |
+          curl -fsSL -o nominativi.db.lzma "$NOMINATIVI_URL" || echo "sito non raggiungibile, resta quello del repository"
+      - name: Compila
+        run: |
+          mkdir build && cd build
+          qmake CONFIG+=release ../RFLog.pro
+          make -j"$(sysctl -n hw.ncpu)"
+      - name: RFLog.app
+        run: |
+          A=build/RFLog.app
+          V=${{ needs.versione.outputs.versione }}
+          xz --format=lzma -dc locatori.db.lzma > "$A/Contents/Resources/locatori.db"
+          xz --format=lzma -dc nominativi.db.lzma > "$A/Contents/Resources/nominativi.db"
+          # icona
+          mkdir rflog.iconset
+          for t in 16 32 128 256; do
+            sips -z $t $t antenna_log_trasparente.png --out rflog.iconset/icon_${t}x${t}.png > /dev/null
+            sips -z $((t*2)) $((t*2)) antenna_log_trasparente.png --out rflog.iconset/icon_${t}x${t}@2x.png > /dev/null
+          done
+          iconutil -c icns rflog.iconset -o "$A/Contents/Resources/rflog.icns"
+          P="$A/Contents/Info.plist"
+          plutil -replace CFBundleIconFile -string rflog "$P"
+          plutil -replace CFBundleIdentifier -string it.in3kgw.rflog "$P"
+          plutil -replace CFBundleName -string RFLog "$P"
+          plutil -replace CFBundleShortVersionString -string "$V" "$P"
+          plutil -replace NSHighResolutionCapable -bool true "$P"
+          macdeployqt "$A" -always-overwrite
+          # firma "ad hoc": serve per avviarlo su Apple Silicon (non è una firma Apple)
+          codesign --force --deep --sign - "$A"
+          codesign --verify --deep "$A"
+      - name: Prova - avvia
+        run: |
+          ./build/RFLog.app/Contents/MacOS/RFLog > prova.log 2>&1 &
+          PID=$!
+          sleep 30
+          D="$HOME/Library/Application Support/RFLog"
+          cat prova.log | head -40; ls -la "$D" || true
+          kill -0 $PID   # ancora acceso
+          kill $PID
+          test -s "$D/locatori.db"
+          test -s "$D/RFLog.db"
+      - name: Immagine disco
+        run: |
+          mkdir dmg
+          cp -R build/RFLog.app dmg/
+          ln -s /Applications dmg/Applications
+          printf 'RFLog %s\n\nTrascina RFLog nella cartella Applicazioni.\nAl primo avvio: tasto destro su RFLog, Apri (non è firmato da Apple).\nDatabase e log: ~/Library/Application Support/RFLog\n\nhttps://www.in3kgw.it/rflog.html\n' \
+            "${{ needs.versione.outputs.versione }}" > dmg/LEGGIMI.txt
+          hdiutil create -volname RFLog -srcfolder dmg -ov -format UDZO RFLog-macos.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: RFLog-macos.dmg
+
   pubblica:
-    needs: [versione, linux, windows]
+    needs: [versione, linux, windows, macos]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
@@ -177,6 +240,7 @@ jobs:
           - **rflog_amd64.deb**: Debian 13 (trixie) e derivate, PC x86-64
           - **rflog_arm64.deb**: Debian 13 e derivate su ARM 64 bit (Raspberry Pi OS trixie)
           - **RFLog-windows-x64.zip**: Windows 10/11 64 bit, scompatta e avvia RFLog.exe
+          - **RFLog-macos.dmg**: macOS 14 o successivo su Apple Silicon (M1, M2...); al primo avvio tasto destro, Apri
 
           Linux: \`sudo apt install ./rflog_amd64.deb\`, poi \`rflog\` o il menu delle applicazioni."
           if gh release view ultima > /dev/null 2>&1; then
