@@ -135,15 +135,21 @@ jobs:
             "${{ needs.versione.outputs.versione }}" > "$D/LEGGIMI.txt"
           ls "$D" "$D"/*/
       - name: Prova - avvia
-        shell: pwsh
         run: |
-          $env:QT_QPA_PLATFORM = "offscreen"
-          $p = Start-Process -FilePath ".\RFLog-windows-x64\RFLog.exe" -WorkingDirectory ".\RFLog-windows-x64" -PassThru
-          Start-Sleep -Seconds 30
-          if ($p.HasExited) { Write-Error "RFLog.exe si è chiuso subito (codice $($p.ExitCode))"; exit 1 }
-          Stop-Process -Id $p.Id
-          if (-not (Test-Path ".\RFLog-windows-x64\RFLog.db")) { Write-Error "RFLog.db non creato"; exit 1 }
-          Remove-Item ".\RFLog-windows-x64\RFLog.db*"
+          D=RFLog-windows-x64
+          # solo per la prova senza schermo: il plugin "offscreen", tolto subito dopo
+          cp "$(qtpaths6 --query QT_INSTALL_PLUGINS 2>/dev/null || echo /clang64/share/qt6/plugins)/platforms/qoffscreen.dll" "$D/platforms/"
+          cd "$D"
+          set +e
+          QT_QPA_PLATFORM=offscreen QT_DEBUG_PLUGINS=0 timeout 30 ./RFLog.exe > ../prova.log 2>&1
+          codice=$?
+          set -e
+          cd ..
+          rm -f "$D/platforms/qoffscreen.dll"
+          echo "codice di uscita: $codice (124 = ancora acceso dopo 30 s)"; cat prova.log | head -40; ls -la "$D" | grep -i "\.db"
+          test "$codice" = 124
+          test -s "$D/RFLog.db"
+          rm -f "$D"/RFLog.db*
       - name: Zip
         run: zip -9 -r RFLog-windows-x64.zip RFLog-windows-x64
       - uses: actions/upload-artifact@v4
