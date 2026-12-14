@@ -6,6 +6,18 @@ The software is designed to work entirely without an Internet connection, making
 
 RFLog aims to combine radio log management with map-based analysis in a lightweight desktop application, without relying on online services or external APIs.
 
+**Website:** https://www.in3kgw.it/rflog.html (screenshots, databases updated daily, callsign upload)
+
+## Download
+
+Ready-made packages, built automatically by GitHub Actions on every change ([release](https://github.com/DoppiaZeta/RFLog/releases/tag/ultima)):
+
+- [rflog_amd64.deb](https://github.com/DoppiaZeta/RFLog/releases/download/ultima/rflog_amd64.deb): Debian 13 and derivatives, x86-64 PC
+- [rflog_arm64.deb](https://github.com/DoppiaZeta/RFLog/releases/download/ultima/rflog_arm64.deb): Debian 13 and derivatives on ARM 64-bit (Raspberry Pi OS trixie)
+- [RFLog-windows-x64.zip](https://github.com/DoppiaZeta/RFLog/releases/download/ultima/RFLog-windows-x64.zip): Windows 10/11 64-bit, unzip and start `RFLog.exe`
+
+On Linux: `sudo apt install ./rflog_amd64.deb`, then run `rflog`.
+
 
 ## Requirements (Debian/Ubuntu)
 

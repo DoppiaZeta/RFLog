@@ -6,6 +6,7 @@ Fonti:
     interrogabile in SQL. Ogni spot ha il nominativo e il locatore sia di chi
     trasmette sia di chi riceve, scritti dalle stazioni stesse. Una query al
     giorno (pochi secondi) basta: si chiede solo il riassunto per nominativo.
+  - File .tsv (nominativo, locatore, AAAAMMGG): i log caricati sul sito e approvati.
   - Log ADIF (.adi, .adif) ed EDI (.edi): i propri QSO o quelli che altri
     caricano sul server. Si prendono CALL + GRIDSQUARE (ADIF) e il nominativo
     con il locatore ricevuto (EDI), più la stazione stessa (STATION_CALLSIGN +
@@ -211,6 +212,14 @@ def leggi_edi(raccolta, percorso):
     raccolta.aggiungi(intestazione.get('PCALL'), intestazione.get('PWWLO'), ultima_data, 'log')
 
 
+def leggi_tsv(raccolta, percorso):
+    """nominativo, locatore, data AAAAMMGG separati da tabulazione: i caricamenti approvati sul sito."""
+    for riga in percorso.read_text(encoding='utf-8', errors='replace').splitlines():
+        c = riga.split('\t')
+        if len(c) >= 3 and c[2].strip().isdigit():
+            raccolta.aggiungi(c[0], c[1], int(c[2]), 'log')
+
+
 def leggi_log(raccolta, percorsi):
     file = []
     for p in map(pathlib.Path, percorsi):
@@ -223,6 +232,8 @@ def leggi_log(raccolta, percorsi):
                 leggi_adif(raccolta, f)
             elif estensione == '.edi':
                 leggi_edi(raccolta, f)
+            elif estensione == '.tsv':
+                leggi_tsv(raccolta, f)
             else:
                 continue
             letti += 1

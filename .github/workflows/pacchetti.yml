@@ -1,0 +1,182 @@
+# Compila RFLog per Linux (pacchetti .deb amd64 e arm64) e Windows (.zip), li prova
+# e li pubblica nella release "ultima" del repository, sempre con gli stessi nomi:
+#   https://github.com/DoppiaZeta/RFLog/releases/download/ultima/rflog_amd64.deb
+#   https://github.com/DoppiaZeta/RFLog/releases/download/ultima/rflog_arm64.deb
+#   https://github.com/DoppiaZeta/RFLog/releases/download/ultima/RFLog-windows-x64.zip
+# Il database dei nominativi è quello aggiornato ogni notte sul sito in3kgw.it.
+name: Pacchetti
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'tools/nominativi/**', 'tools/nomiinglesi/**']
+  schedule:
+    - cron: '30 4 * * 1'   # ogni lunedì: pacchetti con il database dei nominativi della settimana
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pacchetti
+  cancel-in-progress: true
+
+env:
+  NOMINATIVI_URL: https://www.in3kgw.it/upload/cms/rflog/nominativi.db.lzma
+
+jobs:
+  versione:
+    runs-on: ubuntu-24.04
+    outputs:
+      versione: ${{ steps.v.outputs.versione }}
+    steps:
+      - id: v
+        # data + numero dell'esecuzione: cresce sempre, anche con più versioni nello stesso giorno
+        run: echo "versione=$(date -u +%Y.%m.%d).${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: versione
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: debian:trixie
+    steps:
+      - name: Strumenti
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential qt6-base-dev qt6-base-dev-tools \
+            libqt6sql6-sqlite xz-utils dpkg-dev git ca-certificates curl
+      - uses: actions/checkout@v4
+      - name: Database dei nominativi più recente
+        run: |
+          curl -fsSL -o nominativi.db.lzma "$NOMINATIVI_URL" || echo "sito non raggiungibile, resta quello del repository"
+      - name: Compila
+        run: |
+          mkdir build && cd build
+          qmake6 CONFIG+=release ../RFLog.pro
+          make -j"$(nproc)"
+      - name: Pacchetto
+        run: |
+          sh tools/pacchetto/crea_deb.sh build/RFLog ${{ matrix.arch }} out ${{ needs.versione.outputs.versione }}
+          mv out/rflog_*_${{ matrix.arch }}.deb out/rflog_${{ matrix.arch }}.deb
+      - name: Prova - installa e avvia
+        run: |
+          apt-get install -y ./out/rflog_${{ matrix.arch }}.deb
+          useradd -m prova
+          # deve preparare i database e restare acceso: dopo 30 s timeout lo ferma (codice 124)
+          set +e
+          su prova -c 'QT_QPA_PLATFORM=offscreen timeout 30 rflog'
+          codice=$?
+          set -e
+          ls -la /home/prova/.local/share/rflog
+          test "$codice" = 124
+          test -s /home/prova/.local/share/rflog/locatori.db
+          test -s /home/prova/.local/share/rflog/RFLog.db
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ matrix.arch }}
+          path: out/rflog_${{ matrix.arch }}.deb
+
+  windows:
+    needs: versione
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: true
+          install: >-
+            mingw-w64-clang-x86_64-toolchain
+            mingw-w64-clang-x86_64-qt6-base
+            mingw-w64-clang-x86_64-qt6-tools
+            mingw-w64-clang-x86_64-xz
+            zip
+            curl
+      - uses: actions/checkout@v4
+      - name: Database dei nominativi più recente
+        run: |
+          curl -fsSL -o nominativi.db.lzma "$NOMINATIVI_URL" || echo "sito non raggiungibile, resta quello del repository"
+      - name: Compila
+        run: |
+          QMAKE=$(command -v qmake6 || command -v qmake-qt6 || command -v qmake)
+          echo "qmake: $QMAKE"; "$QMAKE" -query QT_VERSION
+          mkdir build && cd build
+          "$QMAKE" CONFIG+=release ../RFLog.pro
+          mingw32-make -j"$(nproc)"
+      - name: Cartella del programma
+        run: |
+          D=RFLog-windows-x64
+          mkdir "$D"
+          cp build/release/RFLog.exe "$D/" 2>/dev/null || cp build/RFLog.exe "$D/"
+          DEPLOY=$(command -v windeployqt6 || command -v windeployqt-qt6 || command -v windeployqt)
+          "$DEPLOY" --release --no-translations --no-opengl-sw --no-system-d3d-compiler "$D/RFLog.exe"
+          # DLL di MSYS2 (libc++, ICU, zstd...) che servono all'eseguibile e ai plugin di Qt
+          for giro in 1 2 3; do
+            find "$D" -name '*.dll' -o -name '*.exe' | while read -r f; do
+              ldd "$f" | awk '/\/clang64\/bin\// {print $3}'
+            done | sort -u | while read -r dll; do
+              [ -f "$D/$(basename "$dll")" ] || cp "$dll" "$D/"
+            done
+          done
+          xz --format=lzma -dc locatori.db.lzma > "$D/locatori.db"
+          xz --format=lzma -dc nominativi.db.lzma > "$D/nominativi.db"
+          cp LICENSE.txt LICENSE_locatoriDB.txt "$D/"
+          printf 'RFLog %s\r\n\r\nAvvia RFLog.exe. I database e il log (RFLog.db) stanno in questa cartella:\r\nper aggiornare nominativi.db basta sostituire il file.\r\n\r\nhttps://www.in3kgw.it/rflog.html\r\n' \
+            "${{ needs.versione.outputs.versione }}" > "$D/LEGGIMI.txt"
+          ls "$D" "$D"/*/
+      - name: Prova - avvia
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $p = Start-Process -FilePath ".\RFLog-windows-x64\RFLog.exe" -WorkingDirectory ".\RFLog-windows-x64" -PassThru
+          Start-Sleep -Seconds 30
+          if ($p.HasExited) { Write-Error "RFLog.exe si è chiuso subito (codice $($p.ExitCode))"; exit 1 }
+          Stop-Process -Id $p.Id
+          if (-not (Test-Path ".\RFLog-windows-x64\RFLog.db")) { Write-Error "RFLog.db non creato"; exit 1 }
+          Remove-Item ".\RFLog-windows-x64\RFLog.db*"
+      - name: Zip
+        run: zip -9 -r RFLog-windows-x64.zip RFLog-windows-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: RFLog-windows-x64.zip
+
+  pubblica:
+    needs: [versione, linux, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: pacchetti
+          merge-multiple: true
+      - name: Release "ultima"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSIONE: ${{ needs.versione.outputs.versione }}
+        run: |
+          ls -la pacchetti
+          NOTE="Versione $VERSIONE, compilata automaticamente dal commit ${GITHUB_SHA::7}.
+
+          - **rflog_amd64.deb**: Debian 13 (trixie) e derivate, PC x86-64
+          - **rflog_arm64.deb**: Debian 13 e derivate su ARM 64 bit (Raspberry Pi OS trixie)
+          - **RFLog-windows-x64.zip**: Windows 10/11 64 bit, scompatta e avvia RFLog.exe
+
+          Linux: \`sudo apt install ./rflog_amd64.deb\`, poi \`rflog\` o il menu delle applicazioni."
+          if gh release view ultima > /dev/null 2>&1; then
+            gh release edit ultima --title "RFLog $VERSIONE" --notes "$NOTE"
+            gh release upload ultima pacchetti/* --clobber
+          else
+            gh release create ultima pacchetti/* --title "RFLog $VERSIONE" --notes "$NOTE" --latest
+          fi
+          # l'etichetta "ultima" segue il commit appena compilato
+          gh api -X PATCH "repos/$GH_REPO/git/refs/tags/ultima" -f sha="$GITHUB_SHA" -F force=true || true
