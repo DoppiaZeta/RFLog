@@ -517,83 +517,50 @@ double Coordinate::distanzaKm(const QString &loc1, const QString &loc2) {
     return EARTH_RADIUS_KM * b;
 }
 
+namespace {
+// Zona che contiene il punto (lat, lon). I poligoni delle zone che attraversano
+// l'antimeridiano escono dall'intervallo -180..180, quindi si prova il punto anche
+// spostato di ±360°: il poligono va controllato con lo stesso punto (spostato o no)
+// con cui si è trovato il suo rettangolo. Se il punto cade in un buco fra i
+// poligoni si usa la prima zona il cui rettangolo lo contiene.
+template <typename Zona>
+int zonaDelPunto(const QVector<Zona> &zone, const QVector<QRect> &rettangoli, double lat, double lon, int molt) {
+    const int y = static_cast<int>(lat * molt);
+    int ripiego = -1;
+    for (const double spostamento : {0.0, -360.0, 360.0}) {
+        const QPoint punto(static_cast<int>((lon + spostamento) * molt), y);
+        for (int i = 0; i < rettangoli.size(); ++i) {
+            if (!rettangoli[i].contains(punto))
+                continue;
+            if (zone[i].polygon.containsPoint(punto, Qt::OddEvenFill))
+                return zone[i].number;
+            if (ripiego < 0)
+                ripiego = zone[i].number;
+        }
+    }
+    return ripiego;
+}
+} // namespace
+
 Coordinate::CqItu Coordinate::getCqItu(const QString & loc) {
+    double lat, lon;
+    calcolaLatLonLocatore(loc, lat, lon);
     CqItu cqitu;
-    cqitu.cq = getCq(loc);
-    cqitu.itu = getItu(loc);
+    cqitu.cq = zonaDelPunto(zoneCq, zoneCqRect, lat, lon, cqitu_molt);
+    cqitu.itu = zonaDelPunto(zoneItu, zoneItuRect, lat, lon, cqitu_molt);
     return cqitu;
 }
 
 int Coordinate::getCq(const QString & loc) {
-    QVector<int> idQuadrato;
     double lat, lon;
     calcolaLatLonLocatore(loc, lat, lon);
-    QPoint puntoLatLonInverso(lon * cqitu_molt, lat * cqitu_molt);
-    QPoint puntoLatLonInversoOriginale(lon * cqitu_molt, lat * cqitu_molt);
-    for(int i = 0; i < zoneCqRect.count(); i++)
-        if(zoneCqRect[i].contains(puntoLatLonInverso))
-            idQuadrato.push_back(i);
-
-    puntoLatLonInverso.setX(lon * cqitu_molt - 360 * cqitu_molt);
-    for(int i = 0; i < zoneCqRect.count(); i++) {
-        if(zoneCqRect[i].contains(puntoLatLonInverso)) {
-            idQuadrato.push_back(i);
-        }
-    }
-
-    for(int i = 0; i < idQuadrato.count(); i++)
-        if(zoneCq[idQuadrato[i]].polygon.containsPoint(puntoLatLonInversoOriginale, Qt::OddEvenFill))
-            return zoneCq[idQuadrato[i]].number;
-
-    if(idQuadrato.count() > 0)
-        return zoneCq[idQuadrato[0]].number;
-
-    return -1;
+    return zonaDelPunto(zoneCq, zoneCqRect, lat, lon, cqitu_molt);
 }
 
 int Coordinate::getItu(const QString & loc) {
-    QVector<int> idQuadrato;
     double lat, lon;
     calcolaLatLonLocatore(loc, lat, lon);
-    QPoint puntoLatLonInverso(lon * cqitu_molt, lat * cqitu_molt);
-    QPoint puntoLatLonInversoOriginale(lon * cqitu_molt, lat * cqitu_molt);
-    for(int i = 0; i < zoneItuRect.count(); i++) {
-        if(zoneItuRect[i].contains(puntoLatLonInverso)) {
-            idQuadrato.push_back(i);
-        }
-    }
-
-    puntoLatLonInverso.setX(lon * cqitu_molt - 360 * cqitu_molt);
-    for(int i = 0; i < zoneItuRect.count(); i++) {
-        if(zoneItuRect[i].contains(puntoLatLonInverso)) {
-            idQuadrato.push_back(i);
-        }
-    }
-
-    puntoLatLonInverso.setX(lon * cqitu_molt + 360 * cqitu_molt);
-    for(int i = 0; i < zoneItuRect.count(); i++) {
-        if(zoneItuRect[i].contains(puntoLatLonInverso)) {
-            idQuadrato.push_back(i);
-        }
-    }
-
-    for(int i = 0; i < idQuadrato.count(); i++)
-        if(zoneItu[idQuadrato[i]].polygon.containsPoint(puntoLatLonInversoOriginale, Qt::OddEvenFill))
-            return zoneItu[idQuadrato[i]].number;
-
-    if(idQuadrato.count() > 0)
-        return zoneItu[idQuadrato[0]].number;
-
-    return -1;
-}
-
-// Helper per calcolare QRectF da un QVector<QPolygonF>
-QVector<QRect> Coordinate::calculateRects(const QVector<QPolygon>& polygons) {
-    QVector<QRect> rects;
-    for (const auto& polygon : polygons) {
-        rects.append(polygon.boundingRect());
-    }
-    return rects;
+    return zonaDelPunto(zoneItu, zoneItuRect, lat, lon, cqitu_molt);
 }
 
 // Funzione per inizializzare zoneItuRect

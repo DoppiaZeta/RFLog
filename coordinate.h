@@ -108,9 +108,6 @@ protected:
     static const QVector<ZoneCq> zoneCq;
     static const QVector<QRect> zoneCqRect;
 
-    // Funzione helper per inizializzare zoneItuRect e zoneCqRect
-    static QVector<QRect> calculateRects(const QVector<QPolygon>& polygons);
-
     static int getCq(const QString & loc);
     static int getItu(const QString & loc);
 
