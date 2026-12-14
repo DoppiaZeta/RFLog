@@ -160,19 +160,28 @@ jobs:
 
   macos:
     needs: versione
-    runs-on: macos-14   # Apple Silicon (M1 e successivi)
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      # Qt ufficiale (universale x86_64 + arm64, da macOS 12): quello di Homebrew andrebbe solo sul macOS più recente
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: mac
+          target: desktop
+          arch: clang_64
+          cache: true
       - name: Strumenti
-        run: brew install qt xz
+        run: brew install xz
       - name: Database dei nominativi più recente
         run: |
           curl -fsSL -o nominativi.db.lzma "$NOMINATIVI_URL" || echo "sito non raggiungibile, resta quello del repository"
       - name: Compila
         run: |
           mkdir build && cd build
-          qmake CONFIG+=release ../RFLog.pro
+          qmake CONFIG+=release QMAKE_APPLE_DEVICE_ARCHS="x86_64 arm64" QMAKE_MACOSX_DEPLOYMENT_TARGET=12.0 ../RFLog.pro
           make -j"$(sysctl -n hw.ncpu)"
+          lipo -info RFLog.app/Contents/MacOS/RFLog
       - name: RFLog.app
         run: |
           A=build/RFLog.app
@@ -240,7 +249,7 @@ jobs:
           - **rflog_amd64.deb**: Debian 13 (trixie) e derivate, PC x86-64
           - **rflog_arm64.deb**: Debian 13 e derivate su ARM 64 bit (Raspberry Pi OS trixie)
           - **RFLog-windows-x64.zip**: Windows 10/11 64 bit, scompatta e avvia RFLog.exe
-          - **RFLog-macos.dmg**: macOS 14 o successivo su Apple Silicon (M1, M2...); al primo avvio tasto destro, Apri
+          - **RFLog-macos.dmg**: macOS 12 o successivo, Mac Apple Silicon e Intel; al primo avvio tasto destro, Apri
 
           Linux: \`sudo apt install ./rflog_amd64.deb\`, poi \`rflog\` o il menu delle applicazioni."
           if gh release view ultima > /dev/null 2>&1; then
