@@ -161,6 +161,7 @@ jobs:
   macos:
     needs: versione
     runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       # Qt ufficiale (universale x86_64 + arm64, da macOS 12): quello di Homebrew andrebbe solo sul macOS più recente
@@ -231,6 +232,9 @@ jobs:
 
   pubblica:
     needs: [versione, linux, windows, macos]
+    # Linux e Windows sono indispensabili; il Mac no (a volte GitHub non ha macchine Mac libere):
+    # se manca, nella release resta il .dmg della volta prima
+    if: ${{ !cancelled() && needs.linux.result == 'success' && needs.windows.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
