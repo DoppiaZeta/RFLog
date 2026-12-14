@@ -160,7 +160,9 @@ jobs:
 
   macos:
     needs: versione
-    runs-on: macos-latest
+    # macchina Intel: quelle Apple Silicon di GitHub sono spesso senza posti liberi;
+    # l'app è comunque universale (x86_64 + arm64)
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
