@@ -7,5 +7,12 @@ Attribution:
 The data was originally obtained from GADM (https://gadm.org).
 Modifications to the data were made by [Your Name/Organization].
 
+English place names:
+Some region, province and city names were replaced with their English names
+(for example Lombardia -> Lombardy, Milano -> Milan) using data from GeoNames
+(https://www.geonames.org), licensed under Creative Commons Attribution 4.0
+(CC BY 4.0, https://creativecommons.org/licenses/by/4.0/).
+The procedure is in tools/nomiinglesi/nomi_inglesi.py.
+
 Obligations:
 If you redistribute or use the data, including in modified form, you must provide proper attribution, include a reference to the original license, and maintain this same license (CC BY-SA 4.0).

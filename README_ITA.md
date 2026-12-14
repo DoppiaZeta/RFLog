@@ -55,6 +55,9 @@ Prima di avviare l’applicazione assicurati che i database siano presenti **nel
      RFLog lo converte da solo al primo avvio (circa un minuto) e scrive il rapporto
      in `conversione_locatori.log`. La conversione si può fare anche a mano con
      `tools/convertidb` (`convertidb locatori_fine.db locatori.db`).
+   - Il `locatori.db` distribuito ha i nomi in inglese dove esistono (Lombardy, Milan,
+     Bavaria...), presi da GeoNames con `tools/nomiinglesi/nomi_inglesi.py`; la
+     conversione automatica dal vecchio file non li applica.
 
 ## Avvio
 

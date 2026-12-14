@@ -55,6 +55,9 @@ Before starting the application, make sure the databases are present **in the sa
      RFLog converts it by itself on first start (about a minute) and writes a report
      to `conversione_locatori.log`. The conversion can also be run by hand with
      `tools/convertidb` (`convertidb locatori_fine.db locatori.db`).
+   - The distributed `locatori.db` uses English place names where they exist (Lombardy,
+     Milan, Bavaria...), taken from GeoNames with `tools/nomiinglesi/nomi_inglesi.py`;
+     the automatic conversion from the old file does not apply them.
 
 ## Run
 

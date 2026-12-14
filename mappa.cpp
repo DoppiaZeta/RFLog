@@ -329,6 +329,8 @@ std::shared_ptr<Mappa::DatiMappa> Mappa::caricaMatriceDaDb(const MatriceLoadRequ
     const int celle = righe * colonne;
     dati->righe = righe;
     dati->colonne = colonne;
+    dati->latNord = cRight;
+    dati->passoLat = colStep;
     dati->conConfini = includeConfini;
     dati->area.fill(0, celle);
     dati->altezza.fill(0.0f, celle);
@@ -447,6 +449,58 @@ bool Mappa::contiene(const QString &locatore) const {
     Coordinate::toRowCol(locatore, lon, lat);
     const int daOvest = ((lon - m_vista.lon0) % colonnePerRiga + colonnePerRiga) % colonnePerRiga;
     return daOvest < m_vista.nLon && lat >= m_vista.lat0 && lat <= m_vista.lat1;
+}
+
+namespace {
+// Quota della linea delle nevi perenni in metri, per latitudine (valori indicativi:
+// ~5200 m ai tropici, ~5500 m in Tibet, ~2700 m sulle Alpi, ~650 m in Groenlandia a 70°). Nell'emisfero
+// sud scende prima e l'Antartide è tutta ghiacciata.
+double lineaNevi(double lat) {
+    static const double nord[][2] = {{0, 5200}, {25, 5600}, {35, 5500}, {40, 4300}, {43, 3400}, {46, 2700},
+                                     {50, 2200}, {60, 1400}, {65, 1000}, {70, 650}, {75, 350}, {80, 150}, {90, 0}};
+    static const double sud[][2] = {{0, 5300}, {30, 4600}, {40, 2400}, {50, 1200}, {55, 700}, {60, 0}, {90, 0}};
+    const double a = std::abs(lat);
+    const auto &t = lat >= 0 ? nord : sud;
+    const int n = lat >= 0 ? int(std::size(nord)) : int(std::size(sud));
+    for (int i = 1; i < n; i++) {
+        if (a <= t[i][0]) {
+            const double f = (a - t[i - 1][0]) / (t[i][0] - t[i - 1][0]);
+            return t[i - 1][1] + f * (t[i][1] - t[i - 1][1]);
+        }
+    }
+    return 0;
+}
+
+QRgb mescola(QRgb a, QRgb b, double t) {
+    t = std::clamp(t, 0.0, 1.0);
+    return qRgb(qRound(qRed(a) + t * (qRed(b) - qRed(a))),
+                qRound(qGreen(a) + t * (qGreen(b) - qGreen(a))),
+                qRound(qBlue(a) + t * (qBlue(b) - qBlue(a))));
+}
+}
+
+QRgb Mappa::coloreGeografico(float altitudine, double latitudine) {
+    QRgb c = calcolaColoreAltitudine(altitudine).rgb();
+
+    // Tundra: oltre i 55° il verde delle pianure sfuma verso un bruno-grigio.
+    const double a = std::abs(latitudine);
+    if (a > 55.0)
+        c = mescola(c, qRgb(146, 140, 112), (a - 55.0) / 15.0 * 0.85);
+
+    // Verso i poli tutto diventa più bianco, anche in pianura: da 62° cresce fino a
+    // quasi bianco oltre gli 80° (ghiacci, neve per gran parte dell'anno).
+    if (a > 62.0)
+        c = mescola(c, qRgb(236, 242, 248), (a - 62.0) / 20.0 * 0.9);
+
+    // Neve: sfuma in bianco nei 500 m sopra la linea delle nevi.
+    const double linea = lineaNevi(latitudine);
+    const double neve = (altitudine - linea) / 500.0;
+    if (neve > 0.0) {
+        // Un filo di azzurro più in basso, bianco pieno più in alto.
+        const QRgb bianco = mescola(qRgb(222, 232, 242), qRgb(250, 252, 255), (altitudine - linea) / 2000.0);
+        c = mescola(c, bianco, neve);
+    }
+    return c;
 }
 
 QColor Mappa::calcolaColoreAltitudine(const float &altitudine) {
@@ -819,9 +873,12 @@ QVector<QRgb> Mappa::calcolaColori(const DatiMappa &dati, tipoMappa tipo) {
             colori[idx] = it.value();
             break;
         }
-        case tipoMappa::geografica:
-            colori[idx] = calcolaColoreAltitudine(dati.altezza[idx]).rgb();
+        case tipoMappa::geografica: {
+            const int riga = idx / dati.colonne;
+            const double lat = (dati.latNord - riga * dati.passoLat + 0.5) / 24.0 - 90.0;
+            colori[idx] = coloreGeografico(dati.altezza[idx], lat);
             break;
+        }
         case tipoMappa::stati:
         case tipoMappa::regioni:
         case tipoMappa::provincie:

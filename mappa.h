@@ -86,6 +86,8 @@ private:
         int colonne = 0;
         bool conConfini = false; // celle filtrate sullo stato scelto (mappe stati/regioni/province/comuni)
         int dettaglio = 0;       // livello più fine distinto dai colori nella mappa politica
+        int latNord = 0;         // indice di latitudine della prima riga (le righe scendono verso sud)
+        int passoLat = 1;        // celle di latitudine fra una riga e la successiva
 
         // Istantanea di nomi e colori al momento del caricamento.
         std::shared_ptr<const GeoTabelle> tabelle;
@@ -132,6 +134,9 @@ private:
     static void disegnaPerno(QPainter &painter, const QPointF &punta);
     static void disegnaStazione(QPainter &painter, const QPointF &centro);
     QColor calcolaColoreAltitudine(const float &altitudine);
+    // Colore della mappa geografica: altitudine, tundra alle alte latitudini e neve
+    // sopra la linea delle nevi, che scende andando verso i poli.
+    QRgb coloreGeografico(float altitudine, double latitudine);
 
     QString calcolaLocatoreMouse(QMouseEvent *event);
     void clessidra(QPainter &painter);
