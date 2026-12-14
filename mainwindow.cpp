@@ -1,4 +1,12 @@
 #include <QDoubleValidator>
+#include <QShortcut>
+#include <QFile>
+#include <QFutureWatcher>
+#include <QProgressDialog>
+#include "geoconversione.h"
+#include <QSettings>
+#include <QCloseEvent>
+#include <QStatusBar>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QGroupBox>
@@ -47,7 +55,8 @@ MainWindow::MainWindow(QWidget *parent)
     , mappaConfig(new Ui::MappaConfig)
     , tx(new Ui::Tx)
 {
-    db = new DatabaseManager("locatori_fine.db", this);
+    preparaDatabaseLocatori();
+    geo = new GeoDB("locatori.db", this);
     RFLog = new DatabaseManager("RFLog.db", this);
     nDB = new DatabaseManager("nominativi.db", this);
 
@@ -59,12 +68,15 @@ MainWindow::MainWindow(QWidget *parent)
 
     ui->setupUi(this);
     tx->setupUi(ui->tx);
-
-    resizeTimer = new QTimer(this);
-    resizeTimer->setSingleShot(true);
-    connect(resizeTimer, &QTimer::timeout, this, &MainWindow::aggiornaVistaDopoResize);
-
-    DBResult *res;
+    {
+        // Pannello TX scorrevole, per lo stesso motivo del pannello della mappa.
+        const int indice = ui->grigliaSinistra->indexOf(ui->tx);
+        if (indice >= 0) {
+            const int stretch = ui->grigliaSinistra->stretch(indice);
+            ui->grigliaSinistra->removeWidget(ui->tx);
+            ui->grigliaSinistra->insertWidget(indice, avvolgiInScorrimento(ui->tx), stretch);
+        }
+    }
 
 
     QString formato =
@@ -86,7 +98,15 @@ MainWindow::MainWindow(QWidget *parent)
     Segnale->setSuggestions(segnaleSuggerimentiPrincipali());
     Segnale->setPlaceholderText(QStringLiteral("59"));
     Frequenza->setSuggestions(frequenzaSuggerimentiPrincipali());
-    Frequenza->setPlaceholderText(QStringLiteral("14.250 (20m)"));
+    Frequenza->setPlaceholderText(tr("MHz, es. 14.250"));
+    {
+        // F2..F10 scelgono le frequenze della lista dei suggerimenti
+        QStringList righe;
+        const QStringList lista = frequenzaSuggerimentiPrincipali();
+        for (int i = 0; i < lista.size() && i < 9; i++)
+            righe << QStringLiteral("F%1: %2").arg(i + 2).arg(lista[i]);
+        Frequenza->setToolTip(tr("La frequenza resta impostata tra un QSO e l'altro.\nTasti rapidi:\n") + righe.join('\n'));
+    }
 
     Nominativo->setStyleSheet(formato);
     Locatore->setStyleSheet(formato);
@@ -101,6 +121,20 @@ MainWindow::MainWindow(QWidget *parent)
     ui->grigliaInput->addWidget(Segnale, 2, 5);
     ui->grigliaInput->addWidget(Frequenza, 2, 6);
     ui->grigliaInput->addWidget(Orario, 2, 7);
+
+    // Riga di informazioni sotto i campi: duplicati, nominativo già collegato, distanza e azimut.
+    infoInput = new QLabel(this);
+    infoInput->setTextFormat(Qt::PlainText);
+    infoInput->setStyleSheet(QStringLiteral("color: #034; padding: 2px 4px;"));
+    infoInput->setMinimumHeight(infoInput->fontMetrics().height() + 6);
+    ui->grigliaInput->addWidget(infoInput, 3, 2, 1, 6);
+
+    // Spazio passa al campo successivo, F2..F12 scelgono la frequenza, Ctrl+Z (a campo vuoto) annulla l'ultimo QSO.
+    for (QWidget *w : {static_cast<QWidget *>(Nominativo), static_cast<QWidget *>(Locatore),
+                       static_cast<QWidget *>(Progressivo), static_cast<QWidget *>(Segnale),
+                       static_cast<QWidget *>(Frequenza), static_cast<QWidget *>(Orario)}) {
+        w->installEventFilter(this);
+    }
 
     aggiornaStatoCampiInput();
 
@@ -117,11 +151,32 @@ MainWindow::MainWindow(QWidget *parent)
     QWidget *mappaConfigW = new QWidget(this);
     mappaConfig->setupUi(mappaConfigW);
 
-    mappa = new Mappa(db, mappaConfigW, this);
+    mappa = new Mappa(geo, mappaConfigW, this);
+
+    // F11: schermo intero sì/no
+    QShortcut *schermoIntero = new QShortcut(QKeySequence(Qt::Key_F11), this);
+    connect(schermoIntero, &QShortcut::activated, this, &MainWindow::alternaSchermoIntero);
+
+    // Dimensione e posizione della finestra come all'ultima chiusura (al primo avvio: massimizzata).
+    {
+        QSettings impostazioni(QStringLiteral("RFLog"), QStringLiteral("RFLog"));
+        const QByteArray geometria = impostazioni.value(QStringLiteral("finestra/geometria")).toByteArray();
+        if (geometria.isEmpty() || !restoreGeometry(geometria))
+            setWindowState(windowState() | Qt::WindowMaximized);
+        restoreState(impostazioni.value(QStringLiteral("finestra/stato")).toByteArray());
+    }
+    if (!geo->valido()) {
+        const QString errore = geo->errore();
+        QTimer::singleShot(0, this, [this, errore]() {
+            QMessageBox::warning(this, tr("Database dei locatori"), errore);
+        });
+    }
     ui->grigliaDestra->addWidget(mappa, 10);
 
     mappa->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    ui->grigliaDestra->addWidget(mappaConfigW);
+    // Pannello di configurazione della mappa in un'area scorrevole: su schermi stretti
+    // compare una barra invece di impedire alla finestra di restringersi.
+    ui->grigliaDestra->addWidget(avvolgiInScorrimento(mappaConfigW));
 
 
     connect(ui->mappaGeografica, &QPushButton::clicked, this, &MainWindow::setGeografica);
@@ -135,6 +190,15 @@ MainWindow::MainWindow(QWidget *parent)
     connect(Nominativo, &QLineEdit::textEdited, this, &MainWindow::compilaNominativo);
     connect(Nominativo, &QLineEdit::textEdited, this, &MainWindow::aggiornaColoreNominativoDuplicato);
     connect(Nominativo, &QLineEdit::textEdited, this, &MainWindow::aggiornaSuggerimentiNominativo);
+    connect(Nominativo, &QLineEdit::textEdited, this, [this]() { confermaDuplicato.clear(); });
+    connect(Nominativo, &QLineEdit::textChanged, this, &MainWindow::aggiornaInfoInput);
+    connect(Locatore, &QLineEdit::textChanged, this, &MainWindow::aggiornaInfoInput);
+    connect(Frequenza, &QLineEdit::textChanged, this, &MainWindow::aggiornaInfoInput);
+    connect(tx->locatore, &QLineEdit::textChanged, this, &MainWindow::aggiornaInfoInput);
+    connect(tx->trasmissione, &QComboBox::currentTextChanged, this, [this]() {
+        aggiornaColoreNominativoDuplicato(Nominativo->text());
+        aggiornaInfoInput();
+    });
     connect(Nominativo, &SuggestiveLineEdit::suggestionsRequested, this, &MainWindow::aggiornaSuggerimentiNominativo);
     connect(Nominativo, &SuggestiveLineEdit::completionAccepted, this, &MainWindow::caricaLocatoriDaNominativo);
     //connect(Nominativo, &SuggestiveLineEdit::pressTab, this, &MainWindow::catturaTab);
@@ -240,17 +304,12 @@ MainWindow::MainWindow(QWidget *parent)
         mappaConfig->coloreComune->addItem(QString::number(i));
     }
 
-    res = caricaStatiDB();
+    const QStringList stati = geo->stati();
+    mappaConfig->statoDB->addItems(stati);
+    mappaConfig->coloriStatoTXT->addItems(stati);
 
-    for(int i = 0; i < res->tabella.size(); i++) {
-        mappaConfig->statoDB->addItem(res->tabella[i][0]);
-        mappaConfig->coloriStatoTXT->addItem(res->tabella[i][0]);
-    }
-
-    if(res->hasRows())
+    if(!stati.isEmpty())
         caricaColoreStato(mappaConfig->coloriStatoTXT->currentText());
-
-    delete res;
 
     connect(mappaConfig->statoDB, &QComboBox::textActivated, this, &MainWindow::cercaRegione);
     connect(mappaConfig->regioneDB, &QComboBox::textActivated, this, &MainWindow::cercaProvincia);
@@ -302,6 +361,10 @@ MainWindow::MainWindow(QWidget *parent)
 }
 
 MainWindow::~MainWindow() {
+    // La mappa per prima: ferma e aspetta il thread di caricamento, che usa ancora il
+    // database dei locatori (distrutto altrimenti prima di lei, perché creato prima).
+    delete mappa;
+    mappa = nullptr;
     delete ui;
     delete mappaConfig;
 }
@@ -352,11 +415,6 @@ QStringList MainWindow::frequenzaSuggerimentiPrincipali() {
         QStringLiteral("145.500 (2m FM)") ,
         QStringLiteral("433.500 (70cm FM)")
     };
-}
-
-
-double MainWindow::frequenzaDefault20mMHz() {
-    return 14.250;
 }
 
 
@@ -555,18 +613,73 @@ void MainWindow::updateColoreStatoItems() {
     }
 }
 
-void MainWindow::resizeEvent(QResizeEvent *event) {
-    QMainWindow::resizeEvent(event);
-    resizeTimer->start(200);
-}
+void MainWindow::preparaDatabaseLocatori() {
+    // Primo avvio dopo l'aggiornamento: c'è solo il vecchio database, lo si converte una volta.
+    const QString nuovo = QStringLiteral("locatori.db");
+    const QString vecchio = QStringLiteral("locatori_fine.db");
+    if (QFile::exists(nuovo) || !QFile::exists(vecchio))
+        return;
 
-void MainWindow::aggiornaVistaDopoResize() {
-    updateMappaLocatori();
-    if (ui && ui->Tabella) {
-        ui->Tabella->resizeRowsToContents();
-        ui->Tabella->resizeColumnsToContents();
+    QProgressDialog attesa(tr("Conversione del database dei locatori nel nuovo formato.\n"
+                              "Succede solo la prima volta e richiede circa un minuto."),
+                           QString(), 0, 0);
+    attesa.setWindowTitle(QStringLiteral("RFLog"));
+    attesa.setWindowModality(Qt::ApplicationModal);
+    attesa.setMinimumDuration(0);
+    attesa.show();
+
+    QString rapporto;
+    QString errore;
+    QFutureWatcher<bool> osservatore;
+    QEventLoop attendi;
+    connect(&osservatore, &QFutureWatcher<bool>::finished, &attendi, &QEventLoop::quit);
+    osservatore.setFuture(QtConcurrent::run([&]() {
+        QTextStream log(&rapporto);
+        return GeoConversione::converti(vecchio, nuovo, log, &errore);
+    }));
+    attendi.exec();
+    attesa.close();
+
+    QFile fileRapporto(QStringLiteral("conversione_locatori.log"));
+    if (fileRapporto.open(QIODevice::WriteOnly | QIODevice::Text))
+        fileRapporto.write(rapporto.toUtf8());
+
+    if (!osservatore.result()) {
+        QMessageBox::warning(nullptr, tr("Database dei locatori"),
+                             tr("Conversione non riuscita: %1").arg(errore));
     }
 }
+
+QScrollArea *MainWindow::avvolgiInScorrimento(QWidget *contenuto) {
+    QScrollArea *area = new QScrollArea(this);
+    area->setWidget(contenuto);
+    area->setWidgetResizable(true);
+    area->setFrameShape(QFrame::NoFrame);
+    area->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    area->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    // In altezza resta tutto visibile (più lo spazio di un'eventuale barra orizzontale).
+    const int barra = area->style()->pixelMetric(QStyle::PM_ScrollBarExtent);
+    area->setMinimumHeight(contenuto->minimumSizeHint().height() + barra + 2);
+    area->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+    area->setMaximumHeight(contenuto->sizeHint().height() + barra + 2);
+    return area;
+}
+
+void MainWindow::closeEvent(QCloseEvent *event) {
+    QSettings impostazioni(QStringLiteral("RFLog"), QStringLiteral("RFLog"));
+    impostazioni.setValue(QStringLiteral("finestra/geometria"), saveGeometry());
+    impostazioni.setValue(QStringLiteral("finestra/stato"), saveState());
+    QMainWindow::closeEvent(event);
+}
+
+void MainWindow::alternaSchermoIntero() {
+    if (isFullScreen())
+        showNormal();
+    else
+        showFullScreen();
+}
+
+
 
 void MainWindow::compilaNominativo(const QString &txt) {
     const QString upper = txt.toUpper();
@@ -578,20 +691,26 @@ void MainWindow::compilaNominativo(const QString &txt) {
     aggiornaColoreNominativoDuplicato(upper);
 }
 
-bool MainWindow::nominativoPresenteInLista(const QString &txt) const
+bool MainWindow::duplicatoInLista(const QString &chiave) const
 {
-    const QString target = txt.trimmed().toUpper();
-    if (target.isEmpty())
-        return false;
-
     for (Qso *qso : qsoList) {
-        //for (const Qso::NominativoNome &entry : qso->nominativoTx) {
-            if (qso->nominativoRx.trimmed().toUpper() == target)
-                return true;
-        //}
+        if (qso && Qso::chiaveDuplicato(qso->nominativoRx, qso->frequenzaRx, qso->trasmissioneTx) == chiave)
+            return true;
     }
-
     return false;
+}
+
+QString MainWindow::chiaveDuplicatoCorrente(const QString &nominativo) const
+{
+    return Qso::chiaveDuplicato(nominativo, frequenzaCorrente(), tx->trasmissione->currentText());
+}
+
+double MainWindow::frequenzaCorrente() const
+{
+    double f = parseFrequencyValue(Frequenza->text());
+    if (f <= 0.0 && !qsoList.isEmpty() && qsoList.first())
+        f = qsoList.first()->frequenzaRx; // campo vuoto: si usa quella dell'ultimo QSO
+    return f;
 }
 
 void MainWindow::aggiornaEtichettaSuccessivo() {
@@ -599,25 +718,22 @@ void MainWindow::aggiornaEtichettaSuccessivo() {
 }
 
 void MainWindow::ricalcolaDuplicatiQso() {
-    QSet<QString> nominativiVisti;
+    // Duplicato = stesso nominativo già collegato sulla stessa banda e con lo stesso modo.
+    QSet<QString> visti;
     for (int i = qsoList.count() - 1; i >= 0; --i) {
         Qso *qso = qsoList[i];
         if (!qso) {
             continue;
         }
 
-        const QString nominativo = qso->nominativoRx.trimmed().toUpper();
-        if (nominativo.isEmpty()) {
+        if (qso->nominativoRx.trimmed().isEmpty()) {
             qso->duplicato = false;
             continue;
         }
 
-        if (nominativiVisti.contains(nominativo)) {
-            qso->duplicato = true;
-        } else {
-            qso->duplicato = false;
-            nominativiVisti.insert(nominativo);
-        }
+        const QString chiave = Qso::chiaveDuplicato(qso->nominativoRx, qso->frequenzaRx, qso->trasmissioneTx);
+        qso->duplicato = visti.contains(chiave);
+        visti.insert(chiave);
     }
 }
 
@@ -626,7 +742,8 @@ void MainWindow::aggiornaColoreNominativoDuplicato(const QString &txt)
     if (!nominativoPaletteSet)
         return;
 
-    if (nominativoPresenteInLista(txt)) {
+    const QString nominativo = txt.trimmed();
+    if (!nominativo.isEmpty() && duplicatoInLista(chiaveDuplicatoCorrente(nominativo))) {
         QPalette palette = Nominativo->palette();
         palette.setColor(QPalette::Text, Qt::red);
         Nominativo->setPalette(palette);
@@ -651,8 +768,11 @@ void MainWindow::aggiornaSuggerimentiNominativo(const QString &txt) {
     if (prefix.isEmpty()) {
         q->prepare("select nominativo from nominativi order by nominativo limit 50");
     } else {
-        q->prepare("select nominativo from nominativi where nominativo like :prefix order by nominativo limit 50");
-        q->bindValue(":prefix", prefix + "%");
+        // Intervallo [prefisso, prefisso + carattere massimo) invece di LIKE: LIKE in SQLite non usa
+        // l'indice della chiave primaria e scorre tutta la tabella. I nominativi sono tutti maiuscoli.
+        q->prepare("select nominativo from nominativi where nominativo >= :da and nominativo < :a order by nominativo limit 50");
+        q->bindValue(":da", prefix);
+        q->bindValue(":a", prefix + QChar(0xFFFD));
     }
 
     DBResult *res = nDB->executeQuery(q);
@@ -677,7 +797,8 @@ void MainWindow::caricaLocatoriDaNominativo(const QString &nominativo) {
     }
 
     QSqlQuery *q = nDB->getQueryBind();
-    q->prepare("select locatore from nominativi where nominativo = :nominativo order by locatore");
+    // Solo locatori validi: nel db ci sono anche voci vuote o rovinate ("JO33\t<", "SS00AA").
+    q->prepare("select locatore from nominativi where nominativo = :nominativo and locatore glob '[A-R][A-R][0-9][0-9][A-X][A-X]' order by locatore");
     q->bindValue(":nominativo", nome);
     DBResult *res = nDB->executeQuery(q);
     QStringList locatori;
@@ -732,14 +853,16 @@ void MainWindow::catturaTab() {
 */
 
 void MainWindow::svuotaLineEdit() {
+    // La frequenza non si cancella: di solito resta la stessa per molti QSO di fila.
     QString q;
     Nominativo->setText(q);
     aggiornaColoreNominativoDuplicato(q);
     Progressivo->setText(q);
     Locatore->setText(q);
     Segnale->setText(q);
-    Frequenza->setText(q);
     Orario->setText(q);
+    confermaDuplicato.clear();
+    aggiornaInfoInput();
 }
 
 void MainWindow::confermaLinea() {
@@ -748,18 +871,44 @@ void MainWindow::confermaLinea() {
         return;
     }
 
+    // Locatore: vuoto va bene, sbagliato no (non comparirebbe sulla mappa).
+    const QString locatoreText = Locatore->text().trimmed().toUpper();
+    if (!locatoreText.isEmpty() && !Coordinate::validaLocatore(locatoreText)) {
+        statusBar()->showMessage(tr("Locatore non valido: %1 (formato AA00AA)").arg(locatoreText), 6000);
+        Locatore->setFocus();
+        Locatore->selectAll();
+        return;
+    }
+
+    // Frequenza: mai un valore inventato. Se manca si usa quella dell'ultimo QSO, altrimenti si chiede.
+    const double frequenza = frequenzaCorrente();
+    if (frequenza <= 0.0) {
+        statusBar()->showMessage(tr("Inserisci la frequenza in MHz prima di salvare il QSO (F2..F10 per le più usate)"), 8000);
+        Frequenza->setFocus();
+        return;
+    }
+
+    // Duplicato sulla stessa banda e modo: il primo Invio avvisa, il secondo salva.
+    const QString chiave = Qso::chiaveDuplicato(nominativoText, frequenza, tx->trasmissione->currentText());
+    const bool duplicato = duplicatoInLista(chiave);
+    if (duplicato && confermaDuplicato != chiave) {
+        confermaDuplicato = chiave;
+        statusBar()->showMessage(tr("%1 è già nel log su %2 m %3: premi di nuovo Invio per salvarlo comunque, Esc per annullare")
+                                     .arg(nominativoText, QString::number(Qso::bandaMt(frequenza)), tx->trasmissione->currentText()), 10000);
+        aggiornaInfoInput();
+        return;
+    }
+
     Qso *qso = new Qso(RFLog, numeroLog);
     qso->nominativoRx = nominativoText;
     qso->operatoreRx = QString();
     qso->progressivoRx = Progressivo->text().trimmed().toUpper();
-    qso->locatoreRx = Locatore->text().trimmed().toUpper();
+    qso->locatoreRx = locatoreText;
     qso->segnaleRx = Segnale->text().trimmed().toDouble();
-    qso->frequenzaRx = parseFrequencyValue(Frequenza->text());
-    if (qso->frequenzaRx <= 0.0) {
-        qso->frequenzaRx = frequenzaDefault20mMHz();
-        Frequenza->setText(QString::number(qso->frequenzaRx, 'f', 3));
-    }
-    qso->duplicato = nominativoPresenteInLista(nominativoText);
+    qso->frequenzaRx = frequenza;
+    if (parseFrequencyValue(Frequenza->text()) <= 0.0)
+        Frequenza->setText(QString::number(frequenza, 'f', 3));
+    qso->duplicato = duplicato;
 
     aggiornaQsoDaTxDialog(*qso, tx);
     if (qso->segnaleRx <= 0.0) {
@@ -803,8 +952,12 @@ void MainWindow::confermaLinea() {
     qso->insertAggiornaDB();
     qsoList.prepend(qso);
     aggiornaEtichettaSuccessivo();
-    aggiornaTabella();
-    updateMappaLocatori();
+    // Solo la riga e la linea nuove: niente ricostruzione di tabella e mappa a ogni QSO.
+    inserisciInTabella(*qso);
+    aggiungiLineaMappa(*qso);
+
+    statusBar()->showMessage(tr("QSO n. %1 salvato: %2 (Ctrl+Z a campo vuoto per annullarlo)")
+                                 .arg(qsoList.count()).arg(nominativoText), 6000);
 
     svuotaLineEdit();
     Nominativo->setFocus();
@@ -818,24 +971,13 @@ void MainWindow::aggiornaOrario() {
     }
 }
 
-DBResult * MainWindow::caricaInfoLocatore(const QString & loc) {
-    if(!Coordinate::validaLocatore(loc))
-        return new DBResult;
-
-    QSqlQuery *q = db->getQueryBind();
-    q->prepare(
-        "select locatore, lat_min, lat_max, lon_min, lon_max, stato, regione, provincia, comune, altezza "
-        "from locatori where locatore = :locatore"
-    );
-    q->bindValue(":locatore", loc);
-    DBResult *res = db->executeQuery(q);
-    delete q;
-    return res;
+GeoDB::Info MainWindow::caricaInfoLocatore(const QString & loc) {
+    return geo->info(loc.trimmed().toUpper());
 }
 
 void MainWindow::locatoreDaMappa(QString loc) {
     QString vuoto;
-    DBResult *res = caricaInfoLocatore(loc);
+    const GeoDB::Info info = caricaInfoLocatore(loc);
     mappaConfig->Locatore->setText(loc);
     Coordinate::CqItu cqitu = Coordinate::getCqItu(loc);
 
@@ -851,25 +993,33 @@ void MainWindow::locatoreDaMappa(QString loc) {
         mappaConfig->itu->setText(vuoto);
     }
 
-    if(res->hasRows()) {
-        mappaConfig->Stato->setText(tr("Stato: ") + res->tabella[0][5]);
-        mappaConfig->Regione->setText(tr("Regione: ") + res->tabella[0][6]);
-        mappaConfig->Provincia->setText(tr("Provincia: ") + res->tabella[0][7]);
-        mappaConfig->Comune->setText(tr("Comune: ") + res->tabella[0][8]);
-        mappaConfig->lat_min->setText(res->tabella[0][1]);
-        mappaConfig->lat_max->setText(res->tabella[0][2]);
-        mappaConfig->lon_min->setText(res->tabella[0][3]);
-        mappaConfig->lon_max->setText(res->tabella[0][4]);
-        mappaConfig->altezza->setText(res->tabella[0][9]);
+    // Le coordinate si ricavano dal locatore: valgono anche per le celle di mare.
+    const int cella = GeoDB::idCella(loc);
+    if (cella >= 0) {
+        const double lonMin = -180.0 + GeoDB::lonCella(cella) / 12.0;
+        const double latMin = -90.0 + GeoDB::latCella(cella) / 24.0;
+        mappaConfig->lat_min->setText(QString::number(latMin, 'f', 5));
+        mappaConfig->lat_max->setText(QString::number(latMin + 1.0 / 24.0, 'f', 5));
+        mappaConfig->lon_min->setText(QString::number(lonMin, 'f', 5));
+        mappaConfig->lon_max->setText(QString::number(lonMin + 1.0 / 12.0, 'f', 5));
+    } else {
+        mappaConfig->lat_min->setText(vuoto);
+        mappaConfig->lat_max->setText(vuoto);
+        mappaConfig->lon_min->setText(vuoto);
+        mappaConfig->lon_max->setText(vuoto);
+    }
+
+    if(info.presente) {
+        mappaConfig->Stato->setText(tr("Stato: ") + info.nomi[0]);
+        mappaConfig->Regione->setText(tr("Regione: ") + info.nomi[1]);
+        mappaConfig->Provincia->setText(tr("Provincia: ") + info.nomi[2]);
+        mappaConfig->Comune->setText(tr("Comune: ") + info.nomi[3]);
+        mappaConfig->altezza->setText(info.altezzaValida ? QString::number(info.altezza) : vuoto);
     } else {
         mappaConfig->Stato->setText(vuoto);
         mappaConfig->Regione->setText(vuoto);
         mappaConfig->Provincia->setText(vuoto);
         mappaConfig->Comune->setText(vuoto);
-        mappaConfig->lat_min->setText(vuoto);
-        mappaConfig->lat_max->setText(vuoto);
-        mappaConfig->lon_min->setText(vuoto);
-        mappaConfig->lon_max->setText(vuoto);
         mappaConfig->altezza->setText(vuoto);
     }
 
@@ -877,93 +1027,61 @@ void MainWindow::locatoreDaMappa(QString loc) {
 
     mappaConfig->modificaLocatore->setText(loc);
     modificaCercaLocatore();
+}
 
-    delete res;
+void MainWindow::impostaModificaDaLivello(const GeoDB::Info &info, int livello) {
+    QComboBox *combo[4] = {
+        mappaConfig->modificaStato,
+        mappaConfig->modificaRegione,
+        mappaConfig->modificaProvincia,
+        mappaConfig->modificaComune,
+    };
+
+    // Riempie le liste dal livello indicato in giù, ognuna in base alle scelte sopra,
+    // e seleziona i valori attuali della cella.
+    for (int l = livello; l < 4; l++) {
+        QStringList voci;
+        const QString s = combo[0]->currentText().trimmed();
+        const QString r = combo[1]->currentText().trimmed();
+        const QString p = combo[2]->currentText().trimmed();
+        switch (l) {
+        case 0: voci = geo->stati(); break;
+        case 1: voci = geo->regioni(s); break;
+        case 2: voci = geo->province(s, r); break;
+        case 3: voci = geo->comuni(s, r, p); break;
+        }
+        QSignalBlocker blocco(combo[l]);
+        combo[l]->clear();
+        combo[l]->addItem(QString());
+        combo[l]->addItems(voci);
+        if (info.presente && !info.nomi[l].isEmpty())
+            combo[l]->setCurrentText(info.nomi[l]);
+        else
+            combo[l]->setCurrentIndex(0);
+    }
 }
 
 void MainWindow::modificaCercaLocatore() {
-    QString loc = mappaConfig->modificaLocatore->text().trimmed();
+    QString loc = mappaConfig->modificaLocatore->text().trimmed().toUpper();
 
-    DBResult *res = caricaInfoLocatore(loc);
-    if(res->hasRows()) {
-        mappaConfig->modificaAltezza->setValue(res->tabella[0][9].toFloat());
+    const GeoDB::Info info = caricaInfoLocatore(loc);
+    if(info.presente && info.altezzaValida) {
+        mappaConfig->modificaAltezza->setValue(info.altezza);
     }
-    delete res;
 
     if(Coordinate::validaLocatore(loc)) {
-        DBResult *dbRS = caricaStatiDB();
-        if(dbRS->hasRows()) {
-            mappaConfig->modificaStato->clear();
-            mappaConfig->modificaStato->addItem(QString());
-            for(int i = 0; i < dbRS->tabella.size(); i++) {
-                mappaConfig->modificaStato->addItem(dbRS->tabella[i][0]);
-            }
-
-            DBResult *locAttuale = caricaInfoLocatore(loc);
-            if(locAttuale->hasRows())
-                mappaConfig->modificaStato->setCurrentText(locAttuale->tabella[0][5]);
-            else
-                mappaConfig->modificaStato->setCurrentIndex(0);
-
-            caricaModificaRegione();
-
-            if(locAttuale->hasRows())
-                mappaConfig->modificaRegione->setCurrentText(locAttuale->tabella[0][6]);
-            else
-                mappaConfig->modificaRegione->setCurrentIndex(0);
-
-            caricaModificaProvincia();
-
-            if(locAttuale->hasRows())
-                mappaConfig->modificaProvincia->setCurrentText(locAttuale->tabella[0][7]);
-            else
-                mappaConfig->modificaProvincia->setCurrentIndex(0);
-
-            caricaModificaComune();
-
-            if(locAttuale->hasRows())
-                mappaConfig->modificaComune->setCurrentText(locAttuale->tabella[0][8]);
-            else
-                mappaConfig->modificaComune->setCurrentIndex(0);
-
-            delete locAttuale;
-        }
-        delete dbRS;
+        impostaModificaDaLivello(info, 0);
     }
 }
 
 void MainWindow::modificaCercaRegione(const QString & txt) {
     Q_UNUSED(txt);
-
     if(!mappaConfig->modificaAutoCompleta->isChecked())
         return;
 
-    QString loc = mappaConfig->modificaLocatore->text().trimmed();
+    QString loc = mappaConfig->modificaLocatore->text().trimmed().toUpper();
     if(Coordinate::validaLocatore(loc)) {
-        DBResult *locAttuale = caricaInfoLocatore(loc);
-
-        caricaModificaRegione();
-
-        if(locAttuale->hasRows())
-            mappaConfig->modificaRegione->setCurrentText(locAttuale->tabella[0][6]);
-        else
-            mappaConfig->modificaRegione->setCurrentIndex(0);
-
-        caricaModificaProvincia();
-
-        if(locAttuale->hasRows())
-            mappaConfig->modificaProvincia->setCurrentText(locAttuale->tabella[0][7]);
-        else
-            mappaConfig->modificaProvincia->setCurrentIndex(0);
-
-        caricaModificaComune();
-
-        if(locAttuale->hasRows())
-            mappaConfig->modificaComune->setCurrentText(locAttuale->tabella[0][8]);
-        else
-            mappaConfig->modificaComune->setCurrentIndex(0);
-
-        delete locAttuale;
+        impostaModificaDaLivello(caricaInfoLocatore(loc), 1);
     }
 }
 
@@ -972,25 +1090,9 @@ void MainWindow::modificaCercaProvincia(const QString & txt) {
     if(!mappaConfig->modificaAutoCompleta->isChecked())
         return;
 
-    QString loc = mappaConfig->modificaLocatore->text().trimmed();
+    QString loc = mappaConfig->modificaLocatore->text().trimmed().toUpper();
     if(Coordinate::validaLocatore(loc)) {
-        DBResult *locAttuale = caricaInfoLocatore(loc);
-
-        caricaModificaProvincia();
-
-        if(locAttuale->hasRows())
-            mappaConfig->modificaProvincia->setCurrentText(locAttuale->tabella[0][7]);
-        else
-            mappaConfig->modificaProvincia->setCurrentIndex(0);
-
-        caricaModificaComune();
-
-        if(locAttuale->hasRows())
-            mappaConfig->modificaComune->setCurrentText(locAttuale->tabella[0][8]);
-        else
-            mappaConfig->modificaComune->setCurrentIndex(0);
-
-        delete locAttuale;
+        impostaModificaDaLivello(caricaInfoLocatore(loc), 2);
     }
 }
 
@@ -999,81 +1101,27 @@ void MainWindow::modificaCercaComune(const QString & txt) {
     if(!mappaConfig->modificaAutoCompleta->isChecked())
         return;
 
-    QString loc = mappaConfig->modificaLocatore->text().trimmed();
+    QString loc = mappaConfig->modificaLocatore->text().trimmed().toUpper();
     if(Coordinate::validaLocatore(loc)) {
-        DBResult *locAttuale = caricaInfoLocatore(loc);
-
-        caricaModificaComune();
-
-        if(locAttuale->hasRows())
-            mappaConfig->modificaComune->setCurrentText(locAttuale->tabella[0][8]);
-        else
-            mappaConfig->modificaComune->setCurrentIndex(0);
-
-        delete locAttuale;
+        impostaModificaDaLivello(caricaInfoLocatore(loc), 3);
     }
 }
 
 void MainWindow::modificaSalva() {
-    QString loc = mappaConfig->modificaLocatore->text().trimmed();
+    QString loc = mappaConfig->modificaLocatore->text().trimmed().toUpper();
     if(Coordinate::validaLocatore(loc)) {
-        QSqlQuery *q = db->getQueryBind();
-        q->prepare(
-            "INSERT INTO locatori (locatore, stato, regione, provincia, comune, altezza) "
-            "VALUES (:locatore, :stato, :regione, :provincia, :comune, :altezza) "
-            "ON CONFLICT(locatore) DO UPDATE SET "
-            "stato = :stato, "
-            "regione = :regione, "
-            "provincia = :provincia, "
-            "comune = :comune, "
-            "altezza = :altezza"
-        );
-        q->bindValue(":locatore", loc);
-        q->bindValue(":stato", mappaConfig->modificaStato->currentText().trimmed());
-        q->bindValue(":regione", mappaConfig->modificaRegione->currentText().trimmed());
-        q->bindValue(":provincia", mappaConfig->modificaProvincia->currentText().trimmed());
-        q->bindValue(":comune", mappaConfig->modificaComune->currentText().trimmed());
-        q->bindValue(":altezza", mappaConfig->modificaAltezza->value());
-        db->executeQueryNoRes(q);
-        delete q;
+        const QStringList nomi = {
+            mappaConfig->modificaStato->currentText().trimmed(),
+            mappaConfig->modificaRegione->currentText().trimmed(),
+            mappaConfig->modificaProvincia->currentText().trimmed(),
+            mappaConfig->modificaComune->currentText().trimmed(),
+        };
+        if (!geo->salvaCella(loc, nomi, true, qRound(mappaConfig->modificaAltezza->value()))) {
+            QMessageBox::warning(this, tr("Errore"), tr("Impossibile salvare il locatore %1.").arg(loc));
+            return;
+        }
         mappa->reload();
     }
-}
-
-void MainWindow::caricaModificaRegione() {
-    DBResult *dbRS = caricaRegioniDB(mappaConfig->modificaStato->currentText().trimmed());
-    if(dbRS->hasRows()) {
-        mappaConfig->modificaRegione->clear();
-        mappaConfig->modificaRegione->addItem(QString());
-        for(int i = 0; i < dbRS->tabella.size(); i++) {
-            mappaConfig->modificaRegione->addItem(dbRS->tabella[i][0]);
-        }
-    }
-    delete dbRS;
-}
-
-void MainWindow::caricaModificaProvincia() {
-    DBResult *dbRS = caricaProvinceDB(mappaConfig->modificaStato->currentText().trimmed(), mappaConfig->modificaRegione->currentText().trimmed());
-    if(dbRS->hasRows()) {
-        mappaConfig->modificaProvincia->clear();
-        mappaConfig->modificaProvincia->addItem(QString());
-        for(int i = 0; i < dbRS->tabella.size(); i++) {
-            mappaConfig->modificaProvincia->addItem(dbRS->tabella[i][0]);
-        }
-    }
-    delete dbRS;
-}
-
-void MainWindow::caricaModificaComune() {
-    DBResult *dbRS = caricaComuniDB(mappaConfig->modificaStato->currentText().trimmed(), mappaConfig->modificaRegione->currentText().trimmed(), mappaConfig->modificaProvincia->currentText().trimmed());
-    if(dbRS->hasRows()) {
-        mappaConfig->modificaComune->clear();
-        mappaConfig->modificaComune->addItem(QString());
-        for(int i = 0; i < dbRS->tabella.size(); i++) {
-            mappaConfig->modificaComune->addItem(dbRS->tabella[i][0]);
-        }
-    }
-    delete dbRS;
 }
 
 void MainWindow::locatoreDaMappaDPPCLK(QString loc) {
@@ -1117,32 +1165,9 @@ void MainWindow::centraPredefinitoOceania() {
     setMatriceConAspect("NK34HS", "RD95AX");
 }
 
-DBResult * MainWindow::caricaStatiDB() {
-    QString q = QString("select distinct stato from locatori where stato is not null order by stato");
-
-    return db->executeQuery(q);
-}
-
-DBResult * MainWindow::caricaRegioniDB(const QString & stato) {
-    if(stato.isEmpty())
-        return new DBResult();
-
-    QSqlQuery *q = db->getQueryBind();
-    q->prepare(
-        "SELECT DISTINCT regione FROM locatori "
-        "WHERE stato = :stato AND regione IS NOT NULL ORDER BY regione"
-    );
-    q->bindValue(":stato", stato.trimmed());
-    DBResult *res = db->executeQuery(q);
-    delete q;
-    return res;
-}
-
 void MainWindow::cercaRegione(const QString &txt) {
     if (txt.isEmpty())
         return;
-
-    DBResult *res = caricaRegioniDB(txt);
 
     while (mappaConfig->regioneDB->count() > 1) {
         mappaConfig->regioneDB->removeItem(1);
@@ -1157,34 +1182,12 @@ void MainWindow::cercaRegione(const QString &txt) {
     mappaConfig->comuneDB->setCurrentIndex(0);
     mappaConfig->locatoreDB->clear();
 
-    for (const auto &row : res->tabella) {
-        mappaConfig->regioneDB->addItem(row[0]);
-    }
-
-    delete res;
-}
-
-DBResult * MainWindow::caricaProvinceDB(const QString & stato, const QString & regione) {
-    if(stato.isEmpty() || regione.isEmpty())
-        return new DBResult();
-
-    QSqlQuery *q = db->getQueryBind();
-    q->prepare(
-        "SELECT DISTINCT provincia FROM locatori "
-        "WHERE stato = :stato AND regione = :regione AND provincia IS NOT NULL ORDER BY provincia"
-    );
-    q->bindValue(":stato", stato.trimmed());
-    q->bindValue(":regione", regione.trimmed());
-    DBResult *res = db->executeQuery(q);
-    delete q;
-    return res;
+    mappaConfig->regioneDB->addItems(geo->regioni(txt));
 }
 
 void MainWindow::cercaProvincia(const QString &txt) {
     if (txt.isEmpty())
         return;
-
-    DBResult *res = caricaProvinceDB(mappaConfig->statoDB->currentText(), txt);
 
     while (mappaConfig->provinciaDB->count() > 1) {
         mappaConfig->provinciaDB->removeItem(1);
@@ -1195,80 +1198,32 @@ void MainWindow::cercaProvincia(const QString &txt) {
     mappaConfig->comuneDB->setCurrentIndex(0);
     mappaConfig->locatoreDB->clear();
 
-    for (const auto &row : res->tabella) {
-        mappaConfig->provinciaDB->addItem(row[0]);
-    }
-
-    delete res;
-}
-
-DBResult * MainWindow::caricaComuniDB(const QString & stato, const QString & regione, const QString & provincia) {
-    if(stato.isEmpty() || regione.isEmpty() || provincia.isEmpty())
-        return new DBResult();
-
-    QSqlQuery *q = db->getQueryBind();
-    q->prepare(
-        "SELECT DISTINCT comune FROM locatori "
-        "WHERE stato = :stato AND regione = :regione AND provincia = :provincia AND comune IS NOT NULL ORDER BY comune"
-    );
-    q->bindValue(":stato", stato.trimmed());
-    q->bindValue(":regione", regione.trimmed());
-    q->bindValue(":provincia", provincia.trimmed());
-    DBResult *res = db->executeQuery(q);
-    delete q;
-    return res;
+    mappaConfig->provinciaDB->addItems(geo->province(mappaConfig->statoDB->currentText(), txt));
 }
 
 void MainWindow::cercaComune(const QString &txt) {
     if (txt.isEmpty())
         return;
 
-    DBResult *res = caricaComuniDB(mappaConfig->statoDB->currentText(), mappaConfig->regioneDB->currentText(), txt);
-
     while (mappaConfig->comuneDB->count() > 1) {
         mappaConfig->comuneDB->removeItem(1);
     }
     mappaConfig->locatoreDB->clear();
 
-    for (const auto &row : res->tabella) {
-        mappaConfig->comuneDB->addItem(row[0]);
-    }
-
-    delete res;
-}
-
-DBResult * MainWindow::caricaLocatoriDB(const QString & stato, const QString & regione, const QString & provincia, const QString & comune) {
-    if(stato.isEmpty() || regione.isEmpty() || provincia.isEmpty() || comune.isEmpty())
-        return new DBResult();
-
-    QSqlQuery *q = db->getQueryBind();
-    q->prepare(
-        "SELECT locatore FROM locatori "
-        "WHERE stato = :stato AND regione = :regione AND provincia = :provincia AND comune = :comune "
-        "ORDER BY locatore"
-    );
-    q->bindValue(":stato", stato.trimmed());
-    q->bindValue(":regione", regione.trimmed());
-    q->bindValue(":provincia", provincia.trimmed());
-    q->bindValue(":comune", comune.trimmed());
-    DBResult *res = db->executeQuery(q);
-    delete q;
-    return res;
+    mappaConfig->comuneDB->addItems(geo->comuni(mappaConfig->statoDB->currentText(), mappaConfig->regioneDB->currentText(), txt));
 }
 
 void MainWindow::cercaLocatore(const QString &txt) {
     if (txt.isEmpty())
         return;
 
-    DBResult *res = caricaLocatoriDB(mappaConfig->statoDB->currentText(), mappaConfig->regioneDB->currentText(), mappaConfig->provinciaDB->currentText(), txt);
-
     mappaConfig->locatoreDB->clear();
-
-    for (const auto &row : res->tabella) {
-        mappaConfig->locatoreDB->addItem(row[0]);
-    }
-
-    delete res;
+    mappaConfig->locatoreDB->addItems(geo->locatoriDi({
+        mappaConfig->statoDB->currentText(),
+        mappaConfig->regioneDB->currentText(),
+        mappaConfig->provinciaDB->currentText(),
+        txt,
+    }));
 }
 
 void MainWindow::pulisciCerca() {
@@ -1317,214 +1272,107 @@ void MainWindow::centraGruppo() {
         mappa->getTipo() == Mappa::tipoMappa::provincie ||
         mappa->getTipo() == Mappa::tipoMappa::comuni
         ) {
-    QSqlQuery *q = db->getQueryBind();
-    q->prepare(R"(
-SELECT
-  MIN(lat_min) AS lat_min,
-  MAX(lat_max) AS lat_max,
-  MIN(lon_min) AS lon_min,
-  MAX(lon_max) AS lon_max
-FROM locatori
-WHERE stato = :stato
-)");
-    q->bindValue(":stato", mappa->getStato());
-    DBResult *res = db->executeQuery(q);
-    mappaConfig->locatoreDA->setText(Coordinate::calcolaLocatoreLatLon(res->getCella("lat_min").toDouble(), res->getCella("lon_min").toDouble()));
-    mappaConfig->locatoreA->setText(Coordinate::calcolaLocatoreLatLon(res->getCella("lat_max").toDouble(), res->getCella("lon_max").toDouble()));
-    delete res;
-    delete q;
+        // Il riquadro di ogni stato è salvato nel database: niente più scansione delle celle.
+        QString da, a;
+        if (!geo->riquadro({mappa->getStato()}, da, a))
+            return;
+        mappaConfig->locatoreDA->setText(da);
+        mappaConfig->locatoreA->setText(a);
 
-    centraDAA();
+        centraDAA();
     }
-}
-
-DBResult * MainWindow::caricaColoreStatoDB(const QString & stato) {
-    if(stato.isEmpty())
-        return new DBResult();
-
-    QSqlQuery *q = db->getQueryBind();
-    q->prepare(
-        "SELECT colore_stato FROM locatori "
-        "WHERE stato = :stato ORDER BY stato limit 1"
-    );
-    q->bindValue(":stato", stato.trimmed());
-    DBResult *res = db->executeQuery(q);
-    delete q;
-    return res;
-}
-
-DBResult * MainWindow::caricaColoreRegioneDB(const QString & stato, const QString & regione) {
-    if(stato.isEmpty() || regione.isEmpty())
-        return new DBResult();
-
-    QSqlQuery *q = db->getQueryBind();
-    q->prepare(
-        "SELECT colore_regione FROM locatori "
-        "WHERE stato = :stato AND regione = :regione ORDER BY regione limit 1"
-    );
-    q->bindValue(":stato", stato.trimmed());
-    q->bindValue(":regione", regione.trimmed());
-    DBResult *res = db->executeQuery(q);
-    delete q;
-    return res;
-}
-
-DBResult * MainWindow::caricaColoreProvinciaDB(const QString & stato, const QString & regione, const QString & provincia) {
-    if(stato.isEmpty() || regione.isEmpty() || provincia.isEmpty())
-        return new DBResult();
-
-    QSqlQuery *q = db->getQueryBind();
-    q->prepare(
-        "SELECT colore_provincia FROM locatori "
-        "WHERE stato = :stato AND regione = :regione AND provincia = :provincia ORDER BY provincia limit 1"
-    );
-    q->bindValue(":stato", stato.trimmed());
-    q->bindValue(":regione", regione.trimmed());
-    q->bindValue(":provincia", provincia.trimmed());
-    DBResult *res = db->executeQuery(q);
-    delete q;
-    return res;
-}
-
-DBResult * MainWindow::caricaColoreComuneDB(const QString & stato, const QString & regione, const QString & provincia, const QString & comune) {
-    if(stato.isEmpty() || regione.isEmpty() || provincia.isEmpty() || comune.isEmpty())
-        return new DBResult();
-
-    QSqlQuery *q = db->getQueryBind();
-    q->prepare(
-        "SELECT colore_comune FROM locatori "
-        "WHERE stato = :stato AND regione = :regione AND provincia = :provincia AND comune = :comune "
-        "ORDER BY comune limit 1"
-    );
-    q->bindValue(":stato", stato.trimmed());
-    q->bindValue(":regione", regione.trimmed());
-    q->bindValue(":provincia", provincia.trimmed());
-    q->bindValue(":comune", comune.trimmed());
-    DBResult *res = db->executeQuery(q);
-    delete q;
-    return res;
 }
 
 void MainWindow::caricaColoreStato(const QString & txt) {
-    DBResult *colore = caricaColoreStatoDB(txt);
-    if(colore->hasRows()) {
-        mappaConfig->coloreStato->setCurrentIndex(colore->tabella[0][0].toInt());
+    const int colore = geo->colore({txt});
+    if (colore < 0)
+        return;
+    mappaConfig->coloreStato->setCurrentIndex(colore);
 
-        DBResult * tabella = caricaRegioniDB(txt);
-        mappaConfig->coloriRegioneTXT->clear();
-
-        if(tabella->hasRows()) {
-            for(int i = 0; i < tabella->tabella.size(); i++)
-                mappaConfig->coloriRegioneTXT->addItem(tabella->tabella[i][0]);
-            mappaConfig->coloriRegioneTXT->setCurrentIndex(0);
-            caricaColoreRegione(tabella->tabella[0][0]);
-        }
-        delete tabella;
+    const QStringList regioni = geo->regioni(txt);
+    mappaConfig->coloriRegioneTXT->clear();
+    mappaConfig->coloriProvinciaTXT->clear();
+    mappaConfig->coloriComuneTXT->clear();
+    if (!regioni.isEmpty()) {
+        mappaConfig->coloriRegioneTXT->addItems(regioni);
+        mappaConfig->coloriRegioneTXT->setCurrentIndex(0);
+        caricaColoreRegione(regioni.first());
     }
-    delete colore;
 }
 
 void MainWindow::caricaColoreRegione(const QString & txt) {
-    DBResult *colore = caricaColoreRegioneDB(mappaConfig->coloriStatoTXT->currentText(), txt);
-    if(colore->hasRows()) {
-        mappaConfig->coloreRegione->setCurrentIndex(colore->tabella[0][0].toInt());
+    const QString stato = mappaConfig->coloriStatoTXT->currentText();
+    const int colore = geo->colore({stato, txt});
+    if (colore < 0)
+        return;
+    mappaConfig->coloreRegione->setCurrentIndex(colore);
 
-        DBResult * tabella = caricaProvinceDB(mappaConfig->coloriStatoTXT->currentText(), txt);
-        mappaConfig->coloriProvinciaTXT->clear();
-
-        if(tabella->hasRows()) {
-            for(int i = 0; i < tabella->tabella.size(); i++)
-                mappaConfig->coloriProvinciaTXT->addItem(tabella->tabella[i][0]);
-            mappaConfig->coloriProvinciaTXT->setCurrentIndex(0);
-            caricaColoreProvincia(tabella->tabella[0][0]);
-        }
-        delete tabella;
+    const QStringList province = geo->province(stato, txt);
+    mappaConfig->coloriProvinciaTXT->clear();
+    mappaConfig->coloriComuneTXT->clear();
+    if (!province.isEmpty()) {
+        mappaConfig->coloriProvinciaTXT->addItems(province);
+        mappaConfig->coloriProvinciaTXT->setCurrentIndex(0);
+        caricaColoreProvincia(province.first());
     }
-    delete colore;
 }
 
 void MainWindow::caricaColoreProvincia(const QString & txt) {
-    DBResult *colore = caricaColoreProvinciaDB(mappaConfig->coloriStatoTXT->currentText(), mappaConfig->coloriRegioneTXT->currentText(), txt);
-    if(colore->hasRows()) {
-        mappaConfig->coloreProvincia->setCurrentIndex(colore->tabella[0][0].toInt());
+    const QString stato = mappaConfig->coloriStatoTXT->currentText();
+    const QString regione = mappaConfig->coloriRegioneTXT->currentText();
+    const int colore = geo->colore({stato, regione, txt});
+    if (colore < 0)
+        return;
+    mappaConfig->coloreProvincia->setCurrentIndex(colore);
 
-        DBResult * tabella = caricaComuniDB(mappaConfig->coloriStatoTXT->currentText(), mappaConfig->coloriRegioneTXT->currentText(), txt);
-        mappaConfig->coloriComuneTXT->clear();
-
-        if(tabella->hasRows()) {
-            for(int i = 0; i < tabella->tabella.size(); i++)
-                mappaConfig->coloriComuneTXT->addItem(tabella->tabella[i][0]);
-            mappaConfig->coloriComuneTXT->setCurrentIndex(0);
-            caricaColoreComune(tabella->tabella[0][0]);
-        }
-        delete tabella;
+    const QStringList comuni = geo->comuni(stato, regione, txt);
+    mappaConfig->coloriComuneTXT->clear();
+    if (!comuni.isEmpty()) {
+        mappaConfig->coloriComuneTXT->addItems(comuni);
+        mappaConfig->coloriComuneTXT->setCurrentIndex(0);
+        caricaColoreComune(comuni.first());
     }
-    delete colore;
 }
 
 void MainWindow::caricaColoreComune(const QString & txt) {
-    DBResult *colore = caricaColoreComuneDB(mappaConfig->coloriStatoTXT->currentText(), mappaConfig->coloriRegioneTXT->currentText(), mappaConfig->coloriProvinciaTXT->currentText(), txt);
-    if(colore->hasRows())
-        mappaConfig->coloreComune->setCurrentIndex(colore->tabella[0][0].toInt());
-    delete colore;
+    const int colore = geo->colore({
+        mappaConfig->coloriStatoTXT->currentText(),
+        mappaConfig->coloriRegioneTXT->currentText(),
+        mappaConfig->coloriProvinciaTXT->currentText(),
+        txt,
+    });
+    if (colore >= 0)
+        mappaConfig->coloreComune->setCurrentIndex(colore);
 }
 
 void MainWindow::salvaColoreStato() {
-    QSqlQuery *q = db->getQueryBind();
-    q->prepare(
-        "update locatori set colore_stato = :colore "
-        "WHERE stato = :stato"
-    );
-    q->bindValue(":colore", mappaConfig->coloreStato->currentIndex());
-    q->bindValue(":stato", mappaConfig->coloriStatoTXT->currentText().trimmed());
-    db->executeQueryNoRes(q);
-    delete q;
-    mappa->reload();
+    if (geo->setColore({mappaConfig->coloriStatoTXT->currentText().trimmed()},
+                       mappaConfig->coloreStato->currentIndex()))
+        mappa->reload();
 }
 
 void MainWindow::salvaColoreRegione() {
-    QSqlQuery *q = db->getQueryBind();
-    q->prepare(
-        "update locatori set colore_regione = :colore "
-        "WHERE stato = :stato and regione = :regione"
-    );
-    q->bindValue(":colore", mappaConfig->coloreRegione->currentIndex());
-    q->bindValue(":stato", mappaConfig->coloriStatoTXT->currentText().trimmed());
-    q->bindValue(":regione", mappaConfig->coloriRegioneTXT->currentText().trimmed());
-    db->executeQueryNoRes(q);
-    delete q;
-    mappa->reload();
+    if (geo->setColore({mappaConfig->coloriStatoTXT->currentText().trimmed(),
+                        mappaConfig->coloriRegioneTXT->currentText().trimmed()},
+                       mappaConfig->coloreRegione->currentIndex()))
+        mappa->reload();
 }
 
 void MainWindow::salvaColoreProvincia() {
-    QSqlQuery *q = db->getQueryBind();
-    q->prepare(
-        "update locatori set colore_provincia = :colore "
-        "WHERE stato = :stato and regione = :regione and provincia = :provincia"
-    );
-    q->bindValue(":colore", mappaConfig->coloreProvincia->currentIndex());
-    q->bindValue(":stato", mappaConfig->coloriStatoTXT->currentText().trimmed());
-    q->bindValue(":regione", mappaConfig->coloriRegioneTXT->currentText().trimmed());
-    q->bindValue(":provincia", mappaConfig->coloriProvinciaTXT->currentText().trimmed());
-    db->executeQueryNoRes(q);
-    delete q;
-    mappa->reload();
+    if (geo->setColore({mappaConfig->coloriStatoTXT->currentText().trimmed(),
+                        mappaConfig->coloriRegioneTXT->currentText().trimmed(),
+                        mappaConfig->coloriProvinciaTXT->currentText().trimmed()},
+                       mappaConfig->coloreProvincia->currentIndex()))
+        mappa->reload();
 }
 
 void MainWindow::salvaColoreComune() {
-    QSqlQuery *q = db->getQueryBind();
-    q->prepare(
-        "update locatori set colore_provincia = :colore "
-        "WHERE stato = :stato and regione = :regione and provincia = :provincia and comune = :comune"
-    );
-    q->bindValue(":colore", mappaConfig->coloreComune->currentIndex());
-    q->bindValue(":stato", mappaConfig->coloriStatoTXT->currentText().trimmed());
-    q->bindValue(":regione", mappaConfig->coloriRegioneTXT->currentText().trimmed());
-    q->bindValue(":provincia", mappaConfig->coloriProvinciaTXT->currentText().trimmed());
-    q->bindValue(":comune", mappaConfig->coloriComuneTXT->currentText().trimmed());
-    db->executeQueryNoRes(q);
-    delete q;
-    mappa->reload();
+    if (geo->setColore({mappaConfig->coloriStatoTXT->currentText().trimmed(),
+                        mappaConfig->coloriRegioneTXT->currentText().trimmed(),
+                        mappaConfig->coloriProvinciaTXT->currentText().trimmed(),
+                        mappaConfig->coloriComuneTXT->currentText().trimmed()},
+                       mappaConfig->coloreComune->currentIndex()))
+        mappa->reload();
 }
 
 void MainWindow::menuApriAdif() {
@@ -1555,7 +1403,7 @@ void MainWindow::menuApriAdif() {
 
             if(qso->locatoreRx.isEmpty()) {
                 QSqlQuery *q = nDB->getQueryBind();
-                q->prepare("select locatore from nominativi where nominativo = :nominativo");
+                q->prepare("select locatore from nominativi where nominativo = :nominativo and locatore glob '[A-R][A-R][0-9][0-9][A-X][A-X]'");
                 q->bindValue(":nominativo", qso->nominativoRx);
                 DBResult *res = nDB->executeQuery(q);
                 if(res->hasRows()) {
@@ -1602,7 +1450,7 @@ void MainWindow::menuApriEdi() {
 
         if (qso->locatoreRx.isEmpty()) {
             QSqlQuery *q = nDB->getQueryBind();
-            q->prepare("select locatore from nominativi where nominativo = :nominativo");
+            q->prepare("select locatore from nominativi where nominativo = :nominativo and locatore glob '[A-R][A-R][0-9][0-9][A-X][A-X]'");
             q->bindValue(":nominativo", qso->nominativoRx);
             DBResult *res = nDB->executeQuery(q);
             if (res->hasRows()) {
@@ -1825,7 +1673,7 @@ void MainWindow::menuInformazioniSu() {
 
 
 void MainWindow::mappaGruppoSRPC() {
-    MappaSRPC d(db, mappa->getStato(), this);
+    MappaSRPC d(geo, mappa->getStato(), this);
 
     d.exec();
 
@@ -1996,11 +1844,12 @@ void MainWindow::modificaTxDaTabella(const QModelIndex &index) {
                 segnaleEdit->setText(rstDefault);
             }
         }
-        qso->frequenzaRx = parseFrequencyValue(frequenzaEdit->text());
-        if (qso->frequenzaRx <= 0.0) {
-            qso->frequenzaRx = frequenzaDefault20mMHz();
+        // Frequenza vuota o illeggibile: resta quella che il QSO aveva già.
+        const double nuovaFrequenza = parseFrequencyValue(frequenzaEdit->text());
+        if (nuovaFrequenza > 0.0)
+            qso->frequenzaRx = nuovaFrequenza;
+        else
             frequenzaEdit->setText(QString::number(qso->frequenzaRx, 'f', 3));
-        }
 
         const QString orarioText = orarioEdit->text().trimmed();
         if (!orarioText.isEmpty()) {
@@ -2445,62 +2294,8 @@ void MainWindow::aggiungiATabella(const Qso & qso, int row) {
 
 
 void MainWindow::setMatriceConAspect(const QString &locatoreDa, const QString &locatoreA) {
-    if (!Coordinate::validaLocatore(locatoreDa) || !Coordinate::validaLocatore(locatoreA)) {
-        mappa->setMatrice(locatoreDa, locatoreA);
-        return;
-    }
-
-    const int widgetWidth = mappa->width();
-    const int widgetHeight = mappa->height();
-    if (widgetWidth <= 0 || widgetHeight <= 0) {
-        mappa->setMatrice(locatoreDa, locatoreA);
-        return;
-    }
-
-    int rowDa;
-    int colDa;
-    int rowA;
-    int colA;
-    Coordinate::toRowCol(locatoreDa, rowDa, colDa);
-    Coordinate::toRowCol(locatoreA, rowA, colA);
-
-    int rTop = qMax(rowDa, rowA);
-    int rBottom = qMin(rowDa, rowA);
-    int cLeft = qMin(colDa, colA);
-    int cRight = qMax(colDa, colA);
-
-    int rows = rTop - rBottom + 1;
-    int cols = cRight - cLeft + 1;
-
-    if (rows <= 0 || cols <= 0) {
-        mappa->setMatrice(locatoreDa, locatoreA);
-        return;
-    }
-
-    const double targetRatio = static_cast<double>(widgetWidth) / static_cast<double>(widgetHeight);
-    const double currentRatio = static_cast<double>(cols) / static_cast<double>(rows);
-
-    if (!qFuzzyCompare(currentRatio, targetRatio)) {
-        if (currentRatio < targetRatio) {
-            int desiredCols = static_cast<int>(std::ceil(targetRatio * rows));
-            int extra = desiredCols - cols;
-            cLeft -= extra / 2;
-            cRight += extra - (extra / 2);
-        } else {
-            int desiredRows = static_cast<int>(std::ceil(static_cast<double>(cols) / targetRatio));
-            int extra = desiredRows - rows;
-            rBottom -= extra / 2;
-            rTop += extra - (extra / 2);
-        }
-    }
-
-    cLeft = qBound(0, cLeft, colonnePerRiga - 1);
-    cRight = qBound(0, cRight, colonnePerRiga - 1);
-    rBottom = qBound(0, rBottom, righePerColonna - 1);
-    rTop = qBound(0, rTop, righePerColonna - 1);
-
-    mappa->setMatrice(Coordinate::fromRowCol(rTop, cLeft),
-                      Coordinate::fromRowCol(rBottom, cRight));
+    // Le proporzioni (e il loro aggiornamento quando la finestra cambia dimensione) le gestisce la mappa.
+    mappa->setMatrice(locatoreDa, locatoreA);
 }
 
 void MainWindow::aggiungiNominativoCombo(QComboBox *combo, const QString &nominativo) {
@@ -2549,33 +2344,73 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
             eliminaQsoSelezionato();
             return true;
         }
+        if (keyEvent->matches(QKeySequence::Undo)) {
+            annullaUltimoQso();
+            return true;
+        }
+    }
+
+    const bool campoInput = watched == Nominativo || watched == Locatore || watched == Progressivo
+                            || watched == Segnale || watched == Frequenza || watched == Orario;
+    if (campoInput && event->type() == QEvent::KeyPress) {
+        QKeyEvent *keyEvent = static_cast<QKeyEvent *>(event);
+        QWidget *campo = static_cast<QWidget *>(watched);
+
+        // Spazio = campo successivo (nominativi e locatori non hanno spazi; l'orario sì).
+        if (keyEvent->key() == Qt::Key_Space && keyEvent->modifiers() == Qt::NoModifier && watched != Orario) {
+            QKeyEvent tab(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+            QCoreApplication::sendEvent(campo, &tab);
+            return true;
+        }
+
+        // F2..F10: frequenze più usate (F11 resta per lo schermo intero)
+        if (keyEvent->key() >= Qt::Key_F2 && keyEvent->key() <= Qt::Key_F10 && keyEvent->modifiers() == Qt::NoModifier) {
+            impostaFrequenzaRapida(keyEvent->key() - Qt::Key_F2);
+            return true;
+        }
+
+        // Ctrl+Z con il nominativo vuoto: annulla l'ultimo QSO (con testo, resta l'annulla del campo).
+        if (watched == Nominativo && keyEvent->matches(QKeySequence::Undo) && Nominativo->text().isEmpty()) {
+            annullaUltimoQso();
+            return true;
+        }
     }
     return QMainWindow::eventFilter(watched, event);
 }
 
 void MainWindow::eliminaQsoSelezionato() {
     const int row = ui->Tabella->currentRow();
-    if (row < 0 || row >= qsoList.count()) {
+    if (row < 0 || row >= qsoList.count() || !qsoList[row]) {
         return;
     }
+    eliminaQso(row, tr("Sei sicuro di voler cancellare la riga selezionata?"), QMessageBox::No);
+}
 
-    Qso *qso = qsoList[row];
-    if (!qso) {
+void MainWindow::annullaUltimoQso() {
+    if (qsoList.isEmpty() || !qsoList.first()) {
+        statusBar()->showMessage(tr("Nessun QSO da annullare"), 4000);
         return;
     }
+    // Il QSO più recente è il primo della lista. Invio conferma subito.
+    eliminaQso(0, tr("Annullare l'ultimo QSO con %1?").arg(qsoList.first()->nominativoRx), QMessageBox::Yes);
+}
+
+void MainWindow::eliminaQso(int row, const QString &domanda, QMessageBox::StandardButton predefinito) {
+    Qso *qso = qsoList[row];
 
     const QMessageBox::StandardButton confirm = QMessageBox::question(
         this,
         tr("Conferma eliminazione"),
-        tr("Sei sicuro di voler cancellare la riga selezionata?"),
+        domanda,
         QMessageBox::Yes | QMessageBox::No,
-        QMessageBox::No
+        predefinito
         );
 
     if (confirm != QMessageBox::Yes) {
         return;
     }
 
+    const QString nominativo = qso->nominativoRx;
     qso->eliminaDB();
     qsoList.removeAt(row);
     delete qso;
@@ -2584,4 +2419,140 @@ void MainWindow::eliminaQsoSelezionato() {
     aggiornaEtichettaSuccessivo();
     aggiornaTabella();
     updateMappaLocatori();
+    statusBar()->showMessage(tr("QSO con %1 eliminato").arg(nominativo), 5000);
+    Nominativo->setFocus();
 }
+
+void MainWindow::inserisciInTabella(const Qso &qso) {
+    QTableWidget *tabella = ui->Tabella;
+    const bool ordinamento = tabella->isSortingEnabled();
+    tabella->setSortingEnabled(false);
+
+    tabella->insertRow(0);
+    aggiungiATabella(qso, 0);
+    tabella->setVerticalHeaderItem(0, new QTableWidgetItem(QString::number(qsoList.count())));
+    tabella->resizeRowToContents(0);
+
+    // Allarga una colonna solo se il testo nuovo non ci sta (resizeColumnsToContents rilegge tutte le righe).
+    QHeaderView *intestazione = tabella->horizontalHeader();
+    for (int c = 0; c < tabella->columnCount(); c++) {
+        const QTableWidgetItem *item = tabella->item(0, c);
+        if (!item)
+            continue;
+        const QFontMetrics fm(item->font());
+        int larghezza = 0;
+        for (const QString &riga : item->text().split('\n'))
+            larghezza = qMax(larghezza, fm.horizontalAdvance(riga));
+        larghezza += 2 * tabella->style()->pixelMetric(QStyle::PM_FocusFrameHMargin, nullptr, tabella) + 12;
+        if (larghezza > intestazione->sectionSize(c))
+            intestazione->resizeSection(c, larghezza);
+    }
+
+    tabella->setSortingEnabled(ordinamento);
+}
+
+void MainWindow::aggiungiLineaMappa(const Qso &qso) {
+    const Linee linea = qso.getLinea();
+    if (!Coordinate::validaLocatore(linea.locatore_da) || !Coordinate::validaLocatore(linea.locatore_a))
+        return;
+
+    const Mappa::tipoMappa tipo = mappa->getTipo();
+    const bool confini = tipo == Mappa::tipoMappa::stati || tipo == Mappa::tipoMappa::regioni
+                         || tipo == Mappa::tipoMappa::provincie || tipo == Mappa::tipoMappa::comuni;
+
+    if (mappa->contiene(linea.locatore_da) && mappa->contiene(linea.locatore_a)) {
+        // La linea sta nella vista attuale: basta aggiungerla.
+        mappa->addLinea(linea, !confini);
+        if (confini)
+            mappa->reload(); // serve per evidenziare il gruppo della destinazione
+    } else {
+        updateMappaLocatori();
+    }
+}
+
+void MainWindow::aggiornaInfoInput() {
+    if (!infoInput)
+        return;
+
+    static const char *const punti[16] = {"N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
+                                          "S", "SSO", "SO", "OSO", "O", "ONO", "NO", "NNO"};
+    QStringList parti;
+    const QString nominativo = Nominativo->text().trimmed().toUpper();
+    const QString modo = tx->trasmissione->currentText().trimmed();
+    const double frequenza = frequenzaCorrente();
+
+    if (nominativo.length() >= 3) {
+        if (frequenza > 0 && duplicatoInLista(Qso::chiaveDuplicato(nominativo, frequenza, modo))) {
+            parti << tr("DUPLICATO su %1 m %2").arg(QString::number(Qso::bandaMt(frequenza)), modo);
+        }
+
+        int quanti = 0;
+        const Qso *ultimo = nullptr;
+        for (const Qso *q : qsoList) {
+            if (q && q->nominativoRx.trimmed().toUpper() == nominativo) {
+                quanti++;
+                if (!ultimo)
+                    ultimo = q;
+            }
+        }
+        if (ultimo) {
+            QString t = tr("%1 QSO in questo log, ultimo %2 su %3 m %4")
+                            .arg(quanti)
+                            .arg(QLocale::system().toString(ultimo->orarioRx.toLocalTime(), QLocale::ShortFormat),
+                                 QString::number(ultimo->getBandaMt()), ultimo->trasmissioneTx);
+            if (!ultimo->locatoreRx.isEmpty())
+                t += QStringLiteral(" (%1)").arg(ultimo->locatoreRx);
+            parti << t;
+        }
+
+        if (numeroLog > 0) {
+            std::unique_ptr<QSqlQuery> q(RFLog->getQueryBind());
+            q->setForwardOnly(true);
+            q->prepare("SELECT count(*) FROM qso WHERE nominativoRx = ? AND idLog <> ?");
+            q->bindValue(0, nominativo);
+            q->bindValue(1, numeroLog);
+            if (q->exec() && q->next() && q->value(0).toInt() > 0)
+                parti << tr("%1 QSO in altri log").arg(q->value(0).toInt());
+        }
+    }
+
+    const QString loc = Locatore->text().trimmed().toUpper();
+    const QString mio = tx->locatore->text().trimmed().toUpper();
+    const bool locValido = Coordinate::validaLocatore(loc);
+    if (locValido && Coordinate::validaLocatore(mio)) {
+        const double az = Coordinate::azimutGradi(mio, loc);
+        parti << tr("%1 km, azimut %2° %3")
+                     .arg(QString::number(Coordinate::distanzaKm(mio, loc), 'f', 0))
+                     .arg(qRound(az) % 360)
+                     .arg(QLatin1String(punti[int(std::floor(az / 22.5 + 0.5)) % 16]));
+    } else if (loc.length() >= 6 && !locValido) {
+        parti << tr("locatore non valido (formato AA00AA)");
+    }
+
+    // Locatore in rosso quando è completo ma sbagliato.
+    QPalette pal = Locatore->palette();
+    pal.setColor(QPalette::Text, (loc.length() >= 6 && !locValido) ? Qt::red : nominativoDefaultPalette.color(QPalette::Text));
+    Locatore->setPalette(pal);
+
+    infoInput->setText(parti.join(QStringLiteral("   ·   ")));
+}
+
+void MainWindow::impostaFrequenzaRapida(int indice) {
+    const QStringList lista = frequenzaSuggerimentiPrincipali();
+    if (indice < 0 || indice >= lista.size())
+        return;
+
+    const QString voce = lista.at(indice);
+    Frequenza->setText(QString::number(parseFrequencyValue(voce), 'f', 3));
+
+    // Se la voce indica un modo che esiste nel pannello TX (es. "(20m SSB)"), lo seleziona.
+    static const QRegularExpression modoRe(QStringLiteral(R"(\(\S+\s+([A-Za-z0-9]+)\))"));
+    const QRegularExpressionMatch m = modoRe.match(voce);
+    if (m.hasMatch()) {
+        const int i = tx->trasmissione->findText(m.captured(1), Qt::MatchFixedString);
+        if (i >= 0)
+            tx->trasmissione->setCurrentIndex(i);
+    }
+    statusBar()->showMessage(tr("Frequenza: %1").arg(voce), 4000);
+}
+

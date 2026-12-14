@@ -434,7 +434,11 @@ void Qso::sort(QList<Qso*> & qsoList) {
 }
 
 double Qso::getBandaMt() const {
-    if (frequenzaRx == 0) {
+    return bandaMt(frequenzaRx);
+}
+
+double Qso::bandaMt(double frequenzaMHz) {
+    if (frequenzaMHz <= 0) {
         return 0.0; // Valore non valido
     }
 
@@ -442,7 +446,7 @@ double Qso::getBandaMt() const {
     double minDiff = std::numeric_limits<double>::max();
 
     for (const auto& pair : bandaToFreq) {
-        double diff = std::abs(frequenzaRx - pair.second);
+        double diff = std::abs(frequenzaMHz - pair.second);
         if (diff < minDiff) {
             minDiff = diff;
             bestBanda = pair.first;
@@ -450,6 +454,11 @@ double Qso::getBandaMt() const {
     }
 
     return bestBanda;
+}
+
+QString Qso::chiaveDuplicato(const QString &nominativo, double frequenzaMHz, const QString &modo) {
+    return nominativo.trimmed().toUpper() + QLatin1Char('|') + QString::number(bandaMt(frequenzaMHz))
+           + QLatin1Char('|') + modo.trimmed().toUpper();
 }
 
 double Qso::getFrequenza(double banda) {

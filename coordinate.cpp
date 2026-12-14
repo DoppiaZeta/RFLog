@@ -614,3 +614,22 @@ QVector<QRect> Coordinate::initZoneCqRect() {
     return ret;
 }
 
+
+double Coordinate::azimutGradi(const QString &loc1, const QString &loc2) {
+    if(!validaLocatore(loc1) || !validaLocatore(loc2)) {
+        return 0;
+    }
+
+    double lat1, lon1, lat2, lon2;
+    calcolaLatLonLocatore(loc1, lat1, lon1);
+    calcolaLatLonLocatore(loc2, lat2, lon2);
+
+    const double phi1 = qDegreesToRadians(lat1);
+    const double phi2 = qDegreesToRadians(lat2);
+    const double dLon = qDegreesToRadians(lon2 - lon1);
+
+    const double y = std::sin(dLon) * std::cos(phi2);
+    const double x = std::cos(phi1) * std::sin(phi2) - std::sin(phi1) * std::cos(phi2) * std::cos(dLon);
+    const double gradi = qRadiansToDegrees(std::atan2(y, x));
+    return std::fmod(gradi + 360.0, 360.0);
+}

@@ -39,6 +39,9 @@ public:
     Linee getLinea() const;
 
     double getBandaMt() const;
+    static double bandaMt(double frequenzaMHz);
+    // Chiave per i duplicati: stesso nominativo, stessa banda, stesso modo.
+    static QString chiaveDuplicato(const QString &nominativo, double frequenzaMHz, const QString &modo);
     static double getFrequenza(double banda);
 
     static QVector<int> getListaQso(DatabaseManager *db, int log);

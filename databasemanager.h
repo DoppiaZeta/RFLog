@@ -9,6 +9,8 @@
 #include <QString>
 #include <QVector>
 #include <QMutex>
+#include <QPointer>
+#include <QThread>
 #include <QtConcurrent/QtConcurrent>
 #include <QDebug>
 
@@ -63,7 +65,9 @@ private:
     QString m_databasePath;
 
     QMutex mutex;
-    QMap<QString, QThread*> activeConnections;
+    // QPointer: diventa nullo da solo quando il thread viene distrutto,
+    // così cleanUpConnections() non tocca mai un thread già cancellato.
+    QMap<QString, QPointer<QThread>> activeConnections;
 
     static int m_int_static;
     int m_int;

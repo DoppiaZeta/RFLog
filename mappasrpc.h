@@ -2,7 +2,7 @@
 #define MAPPASRPC_H
 
 #include <QDialog>
-#include "databasemanager.h"
+#include "geodb.h"
 #include "mappa.h"
 
 #include "ui_mappasrpc.h"
@@ -12,7 +12,7 @@ class MappaSRPC : public QDialog
     Q_OBJECT
 
 public:
-    explicit MappaSRPC(DatabaseManager *database, const QString & statoDefault, QWidget *parent = nullptr);
+    explicit MappaSRPC(GeoDB *geoDb, const QString & statoDefault, QWidget *parent = nullptr);
     ~MappaSRPC();
 
     Mappa::tipoMappa getTipo() const;
@@ -23,7 +23,7 @@ private slots:
     void applicaOK();
 
 private:
-    DatabaseManager *db;
+    GeoDB *geo;
     bool applica;
 
     Ui::MappaSRPC *ui;

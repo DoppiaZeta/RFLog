@@ -91,12 +91,20 @@ void DatabaseManager::executeQueryNoRes(QSqlQuery *query) {
 }
 
 DBResult* DatabaseManager::executeQuery(const QString &queryStr) {
-    QSqlQuery query(queryStr, getConnection());
+    // Non usare il costruttore QSqlQuery(queryStr, db): esegue già la query,
+    // e il successivo exec() la eseguirebbe una seconda volta.
+    QSqlQuery query(getConnection());
+    query.setForwardOnly(true);
+    query.prepare(queryStr);
     return executeQuery(&query);
 }
 
 DBResult* DatabaseManager::executeQuery(QSqlQuery *query) {
     DBResult *ret = new DBResult;
+
+    // I risultati si leggono una volta sola dall'inizio alla fine: niente buffer per lo scorrimento all'indietro.
+    if (!query->isActive())
+        query->setForwardOnly(true);
 
     if (!query->exec()) {
         qWarning() << "Failed to execute query:" << query->lastError().text();
@@ -118,13 +126,16 @@ DBResult* DatabaseManager::executeQuery(QSqlQuery *query) {
     }
 
     QSqlRecord riga = query->record();
-    for (int i = 0; i < riga.count(); ++i) {
+    const int numColonne = riga.count();
+    ret->colonne.reserve(numColonne);
+    for (int i = 0; i < numColonne; ++i) {
         ret->colonne.append(riga.fieldName(i));
     }
 
     while (query->next()) {
         QVector<QString> row;
-        for (int i = 0; i < riga.count(); ++i) {
+        row.reserve(numColonne);
+        for (int i = 0; i < numColonne; ++i) {
             row.append(query->value(i).toString());
         }
         ret->tabella.append(row);
@@ -201,7 +212,8 @@ void DatabaseManager::cleanUpConnections() {
 
     QList<QString> toRemove;
     for (auto it = activeConnections.begin(); it != activeConnections.end(); ++it) {
-        if (!it.value()->isRunning()) { // Controlla se il thread è terminato
+        const QPointer<QThread> &thread = it.value();
+        if (thread.isNull() || !thread->isRunning()) { // thread distrutto o terminato
             toRemove.append(it.key());
         }
     }

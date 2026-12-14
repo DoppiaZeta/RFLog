@@ -11,7 +11,7 @@ QT += core gui widgets sql concurrent
 win32:LIBS += -lodbc32
 
 # Input
-HEADERS += databasemanager.h mainwindow.h mappa.h suggestivelineedit.h \
+HEADERS += databasemanager.h geoconversione.h geodb.h mainwindow.h mappa.h suggestivelineedit.h \
    adif.h \
    coordinate.h \
    edi.h \
@@ -34,6 +34,8 @@ FORMS += mainwindow.ui \
    tx.ui
 
 SOURCES += databasemanager.cpp \
+           geoconversione.cpp \
+           geodb.cpp \
            adif.cpp \
            coordinate.cpp \
            coordinate_cq.cpp \
@@ -77,19 +79,14 @@ DISTFILES += \
    appicon.rc
 
 
-# Flag globali (opzionale)
-QMAKE_CXXFLAGS += -Wall
-
 # Flag comuni a tutte le configurazioni
 QMAKE_CXXFLAGS += -Wall
 
-# Flag specifici per la release
-QMAKE_CXXFLAGS_RELEASE = -O2 -DNDEBUG -Wall
+# Release: ottimizzazione, LTO (va passato anche in compilazione, non solo al linker)
+# e sezioni separate per permettere a --gc-sections di eliminare il codice inutilizzato.
+# Questi flag sono per GCC/Clang (anche MinGW su Windows).
+QMAKE_CXXFLAGS_RELEASE = -O2 -DNDEBUG -flto -ffunction-sections -fdata-sections
 QMAKE_LFLAGS_RELEASE += -flto -Wl,--gc-sections
 
-# Flag specifici per il debug
-QMAKE_CXXFLAGS_DEBUG = -g -DDEBUG -Wall
-
-# Abilita il linking con LTO per minimizzare il codice finale
-QMAKE_LFLAGS += -flto -Wl,--gc-sections
-
+# Debug: niente LTO, così la compilazione resta veloce e il debugger funziona bene
+QMAKE_CXXFLAGS_DEBUG = -g -DDEBUG

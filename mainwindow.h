@@ -13,12 +13,16 @@
 #include <QDebug>
 #include <QPalette>
 #include <QComboBox>
+#include <QLabel>
+#include <QScrollArea>
+#include <QMessageBox>
 #include <QActionGroup>
 #include <QTranslator>
 #include <memory>
 
 #include "suggestivelineedit.h"
 #include "databasemanager.h"
+#include "geodb.h"
 #include "mappa.h"
 #include "qso.h"
 
@@ -111,25 +115,22 @@ private slots:
     void modificaTxDaTabella(const QModelIndex &index);
 
 private:
-    bool nominativoPresenteInLista(const QString &txt) const;
-    DBResult * caricaStatiDB();
-    DBResult * caricaRegioniDB(const QString & stato);
-    DBResult * caricaProvinceDB(const QString & stato, const QString & regione);
-    DBResult * caricaComuniDB(const QString & stato, const QString & regione, const QString & provincia);
-    DBResult * caricaLocatoriDB(const QString & stato, const QString & regione, const QString & provincia, const QString & comune);
+    bool duplicatoInLista(const QString &chiave) const;
+    QString chiaveDuplicatoCorrente(const QString &nominativo) const;
+    double frequenzaCorrente() const;
+    void aggiornaInfoInput();
+    void inserisciInTabella(const Qso &qso);
+    void aggiungiLineaMappa(const Qso &qso);
+    void annullaUltimoQso();
+    void eliminaQso(int row, const QString &domanda, QMessageBox::StandardButton predefinito);
+    void impostaFrequenzaRapida(int indice);
 
-    DBResult * caricaColoreStatoDB(const QString & stato);
-    DBResult * caricaColoreRegioneDB(const QString & stato, const QString & regione);
-    DBResult * caricaColoreProvinciaDB(const QString & stato, const QString & regione, const QString & provincia);
-    DBResult * caricaColoreComuneDB(const QString & stato, const QString & regione, const QString & provincia, const QString & comune);
 
-    DBResult * caricaInfoLocatore(const QString & loc);
+    GeoDB::Info caricaInfoLocatore(const QString & loc);
+    void impostaModificaDaLivello(const GeoDB::Info &info, int livello);
 
     void creaDBRFLog();
 
-    void caricaModificaRegione();
-    void caricaModificaProvincia();
-    void caricaModificaComune();
 
     void caricaLocatoriPreferiti();
     void caricaMieRadio();
@@ -142,12 +143,14 @@ private:
 
 
     void updateMappaLocatori();
-    void aggiornaVistaDopoResize();
 
     void aggiornaTabella();
     void aggiungiATabella(const Qso & qso, int row);
     bool eventFilter(QObject *watched, QEvent *event) override;
-    void resizeEvent(QResizeEvent *event) override;
+    void closeEvent(QCloseEvent *event) override;
+    void alternaSchermoIntero();
+    void preparaDatabaseLocatori();
+    QScrollArea *avvolgiInScorrimento(QWidget *contenuto);
     void popolaTxDialog(Ui::Tx *txUi, const Qso &qso);
     void aggiornaQsoDaTxDialog(Qso &qso, Ui::Tx *txUi);
     void aggiungiNominativoTx(Ui::Tx *txUi);
@@ -168,14 +171,12 @@ private:
     std::unique_ptr<QTranslator> createAppTranslator(const QString &localeName);
     static double parseFrequencyValue(const QString &text);
     static QStringList frequenzaSuggerimentiPrincipali();
-    static double frequenzaDefault20mMHz();
     static QStringList segnaleSuggerimentiPrincipali();
     static QString rstDefaultFromMode(const QString &mode);
 
     Ui::MainWindow *ui;
     Ui::MappaConfig *mappaConfig;
     Ui::Tx *tx;
-    QTimer *resizeTimer;
     QActionGroup *languageActionGroup = nullptr;
     std::unique_ptr<QTranslator> appTranslator;
     QString currentLocale;
@@ -187,7 +188,7 @@ private:
     SuggestiveLineEdit *Frequenza;
     SuggestiveLineEdit *Orario;
 
-    DatabaseManager *db;
+    GeoDB *geo;
     DatabaseManager *RFLog;
     DatabaseManager *nDB;
     Mappa *mappa;
@@ -199,6 +200,8 @@ private:
     QPalette nominativoDefaultPalette;
     bool nominativoPaletteSet;
     QVector<Qso::AltriParametri> altriTx;
+    QLabel *infoInput = nullptr;
+    QString confermaDuplicato; // chiave del duplicato già segnalato: il secondo Invio lo salva
 
 };
 

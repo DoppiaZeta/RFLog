@@ -5,6 +5,9 @@ RFLog
 RFLog.db*
 nominativi.db*
 locatori_fine.db*
+locatori.db
+locatori.db.conversione
+conversione_locatori.log
 nominativi.db*
 *.o
 build/

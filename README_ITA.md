@@ -45,13 +45,16 @@ Prima di avviare l’applicazione assicurati che i database siano presenti **nel
      unxz -k nominativi.db.lzma
      ```
 
-2. **locatori_fine.db.lzma**
-   - Scarica manualmente il file da GitHub.
-   - Decomprimi il file e posiziona il database ottenuto nella stessa cartella dell’eseguibile.
+2. **locatori.db.lzma**
+   - Decomprimi il file nella stessa cartella dell’eseguibile.
    - Esempio:
      ```bash
-     unxz -k locatori_fine.db.lzma
+     unxz -k locatori.db.lzma
      ```
+   - Se nella cartella c’è ancora il vecchio `locatori_fine.db` e manca `locatori.db`,
+     RFLog lo converte da solo al primo avvio (circa un minuto) e scrive il rapporto
+     in `conversione_locatori.log`. La conversione si può fare anche a mano con
+     `tools/convertidb` (`convertidb locatori_fine.db locatori.db`).
 
 ## Avvio
 

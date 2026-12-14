@@ -88,6 +88,8 @@ public:
     void setConfineComune(bool b);
 
     static double distanzaKm(const QString &loc1, const QString &loc2);
+    // Direzione iniziale (rotta ortodromica) da loc1 verso loc2, in gradi da 0 a 360 (0 = nord).
+    static double azimutGradi(const QString &loc1, const QString &loc2);
 
 protected:
     constexpr static int cqitu_molt = 100000;

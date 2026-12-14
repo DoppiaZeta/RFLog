@@ -1,18 +1,14 @@
 #include "mappasrpc.h"
 
-MappaSRPC::MappaSRPC(DatabaseManager *database, const QString &statoDefault, QWidget *parent)
+MappaSRPC::MappaSRPC(GeoDB *geoDb, const QString &statoDefault, QWidget *parent)
     : QDialog(parent)
     , ui(new Ui::MappaSRPC)
 {
-    db = database;
+    geo = geoDb;
     applica = false;
     ui->setupUi(this);
 
-    DBResult *res = db->executeQuery("select distinct stato from locatori order by stato");
-    for(int i = 0; i < res->count(); i++) {
-        ui->stati->addItem(res->getCella(i, 0));
-    }
-    delete res;
+    ui->stati->addItems(geo->stati());
 
     ui->stati->setCurrentText(statoDefault);
 

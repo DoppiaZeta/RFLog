@@ -45,13 +45,16 @@ Before starting the application, make sure the databases are present **in the sa
      unxz -k nominativi.db.lzma
      ```
 
-2. **locatori_fine.db.lzma**
-   - Download the file manually from GitHub.
-   - Decompress the file and place the resulting database in the same directory as the executable.
+2. **locatori.db.lzma**
+   - Decompress the file in the same directory as the executable.
    - Example:
      ```bash
-     unxz -k locatori_fine.db.lzma
+     unxz -k locatori.db.lzma
      ```
+   - If the directory still holds the old `locatori_fine.db` and `locatori.db` is missing,
+     RFLog converts it by itself on first start (about a minute) and writes a report
+     to `conversione_locatori.log`. The conversion can also be run by hand with
+     `tools/convertidb` (`convertidb locatori_fine.db locatori.db`).
 
 ## Run
 
