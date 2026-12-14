@@ -5,7 +5,7 @@ https://creativecommons.org/licenses/by-sa/4.0/
 
 Attribution:
 The data was originally obtained from GADM (https://gadm.org).
-Modifications to the data were made by [Your Name/Organization].
+Modifications to the data were made by Tommaso Moro (IN3KGW).
 
 English place names:
 Some region, province and city names were replaced with their English names
@@ -13,6 +13,14 @@ Some region, province and city names were replaced with their English names
 (https://www.geonames.org), licensed under Creative Commons Attribution 4.0
 (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/).
 The procedure is in tools/nomiinglesi/nomi_inglesi.py.
+
+Strip 177°20' E - 180°:
+The cells between 177°20' E and the 180th meridian (Chukotka, Wrangel Island, Fiji,
+the East Cape of New Zealand, part of the Aleutians and Antarctica) were missing and
+were added in December 2026 from GADM 4.1 boundaries. Their altitudes come from the
+GEBCO 2020 Grid (GEBCO Compilation Group (2020) GEBCO 2020 Grid,
+doi:10.5285/a29c5465-b138-234d-e053-6c86abc040b9), public domain, through the
+OpenTopoData service. The procedure is in tools/striscia180/.
 
 Obligations:
 If you redistribute or use the data, including in modified form, you must provide proper attribution, include a reference to the original license, and maintain this same license (CC BY-SA 4.0).
