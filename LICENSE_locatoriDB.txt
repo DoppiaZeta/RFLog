@@ -22,5 +22,22 @@ GEBCO 2020 Grid (GEBCO Compilation Group (2020) GEBCO 2020 Grid,
 doi:10.5285/a29c5465-b138-234d-e053-6c86abc040b9), public domain, through the
 OpenTopoData service. The procedure is in tools/striscia180/.
 
+Land cells without a country and small islands (December 2026):
+About 21,000 land cells, mostly coasts, islands and northern Greenland, had no country.
+They were found by comparing with Natural Earth (https://www.naturalearthdata.com,
+public domain) and geoBoundaries (Runfola et al. 2020, geoBoundaries: A global database
+of political administrative boundaries, PLoS ONE 15(4): e0231866,
+https://www.geoboundaries.org, CC BY 4.0 and other open licenses per country), and
+were given the area of the nearest cell of the same country.
+Islands smaller than a cell (Maldives, Marshall Islands, Aruba, Anguilla, Bermuda,
+Guernsey, British Virgin Islands) were added from GADM 4.1, taking the sea cells that
+touch their land. The atolls of the Maldives come from geoBoundaries MDV ADM2
+(Government of the Republic of Maldives / OCHA ROAP), licensed under Creative Commons
+Attribution 3.0 IGO (CC BY 3.0 IGO, https://creativecommons.org/licenses/by/3.0/igo/).
+Microstates smaller than a cell inside another country (Monaco, Vatican City, Gibraltar,
+San Marino) were each given the one cell that their GADM 4.1 territory covers most.
+The procedure is in tools/locatori/ (confronta.py, riempi_buchi.py, aggiungi_isole.py,
+correggi_mappa.py).
+
 Obligations:
 If you redistribute or use the data, including in modified form, you must provide proper attribution, include a reference to the original license, and maintain this same license (CC BY-SA 4.0).

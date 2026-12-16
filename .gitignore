@@ -18,3 +18,5 @@ moc_*
 ui_*.h
 qrc_*.cpp
 *.prima-della-correzione
+*.prima-dei-buchi
+*.prima-delle-isole
