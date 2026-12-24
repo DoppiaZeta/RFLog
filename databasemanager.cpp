@@ -3,23 +3,20 @@
 int DatabaseManager::m_int_static = 0;
 
 DatabaseManager::DatabaseManager(const QString &databasePath, QObject *parent)
-    : QObject(parent), m_databasePath(databasePath), m_int(m_int_static++)
+    : QObject(parent), m_databasePath(databasePath), m_scrittura(true), m_int(m_int_static++)
 {
-    // Genera un nome unico per la connessione
-    QSqlDatabase m_database = getConnection(true);
-    executeQueryNoRes("PRAGMA foreign_keys = ON;");
+    getConnection();    // si apre subito, così il file nasce se non c'è
 }
 
 DatabaseManager::DatabaseManager(const DatabaseManager *otherManager, QObject *parent)
-    : QObject(parent), m_databasePath(otherManager ? otherManager->m_databasePath : QString()), m_int(m_int_static++)
+    : QObject(parent), m_databasePath(otherManager ? otherManager->m_databasePath : QString()), m_scrittura(false), m_int(m_int_static++)
 {
-    QSqlDatabase m_database = getConnection(false);
-    Q_UNUSED(m_database);
-    executeQueryNoRes("PRAGMA foreign_keys = ON;");
+    getConnection();
 }
 
 DatabaseManager::~DatabaseManager() {
-    cleanUpConnections();
+    releaseConnection();    // quella di questo thread, che è ancora in esecuzione
+    cleanUpConnections();   // quelle dei thread finiti
 }
 
 DBResult::DBResult() {
@@ -51,6 +48,7 @@ QString DBResult::getCella(const int & riga, const QString &colonna) {
         int c = colonne.indexOf(colonna);
         if(c >= 0)
             return tabella[riga][c];
+        qWarning() << "DBResult: la colonna" << colonna << "non c'è, ci sono" << colonne;
     }
 
     return QString();
@@ -95,7 +93,8 @@ DBResult* DatabaseManager::executeQuery(const QString &queryStr) {
     // e il successivo exec() la eseguirebbe una seconda volta.
     QSqlQuery query(getConnection());
     query.setForwardOnly(true);
-    query.prepare(queryStr);
+    if (!query.prepare(queryStr))       // qui l'errore dice cosa non va, dopo exec() direbbe solo "No query"
+        return fallita(new DBResult, query.lastError().text(), queryStr);
     return executeQuery(&query);
 }
 
@@ -106,24 +105,8 @@ DBResult* DatabaseManager::executeQuery(QSqlQuery *query) {
     if (!query->isActive())
         query->setForwardOnly(true);
 
-    if (!query->exec()) {
-        qWarning() << "Failed to execute query:" << query->lastError().text();
-        qWarning() << "Query:" << query->lastQuery();
-        QString connectionName = getConnectionName();
-        if (QSqlDatabase::contains(connectionName)) {
-            QSqlDatabase db = QSqlDatabase::database(connectionName, false);
-            if (!db.isValid()) {
-                qWarning() << "Database connection is invalid.";
-            } else if (!db.isOpen()) {
-                qWarning() << "Database connection is not open:" << db.lastError().text();
-            }
-        }
-        if (!QSqlDatabase::isDriverAvailable("QSQLITE")) {
-            qWarning() << "QSQLITE driver not available. Install the Qt SQLite plugin (e.g. libqt5sql5-sqlite).";
-        }
-        ret->successo = false;
-        return ret;
-    }
+    if (!query->exec())
+        return fallita(ret, query->lastError().text(), query->lastQuery());
 
     QSqlRecord riga = query->record();
     const int numColonne = riga.count();
@@ -141,20 +124,56 @@ DBResult* DatabaseManager::executeQuery(QSqlQuery *query) {
         ret->tabella.append(row);
     }
 
+    // next() si ferma anche per un errore, non solo alla fine: le righe lette fin lì restano, ma non è riuscita
+    if (query->lastError().isValid())
+        return fallita(ret, query->lastError().text(), query->lastQuery());
+
     ret->successo = true;
+    QMutexLocker locker(&mutex);
+    m_errori.remove(getConnectionName());
 
     return ret;
 }
 
+DBResult* DatabaseManager::fallita(DBResult *ret, const QString &errore, const QString &queryStr) {
+    ret->successo = false;
+    ret->errore = errore;
+    qWarning() << "Failed to execute query:" << errore;
+    qWarning() << "Query:" << queryStr;
+
+    QString connectionName = getConnectionName();
+    if (QSqlDatabase::contains(connectionName)) {
+        QSqlDatabase db = QSqlDatabase::database(connectionName, false);
+        if (!db.isValid()) {
+            qWarning() << "Database connection is invalid.";
+        } else if (!db.isOpen()) {
+            qWarning() << "Database connection is not open:" << db.lastError().text();
+        }
+    }
+    if (!QSqlDatabase::isDriverAvailable("QSQLITE")) {
+        qWarning() << "QSQLITE driver not available. Install the Qt SQLite plugin (e.g. libqt5sql5-sqlite).";
+    }
+
+    QMutexLocker locker(&mutex);
+    m_errori[connectionName] = errore;
+    return ret;
+}
+
 QString DatabaseManager::lastError() {
-    return getConnection().lastError().text();
+    {
+        QMutexLocker locker(&mutex);
+        const QString errore = m_errori.value(getConnectionName());
+        if (!errore.isEmpty())
+            return errore;
+    }
+    return getConnection().lastError().text();      // apertura e transazioni
 }
 
 QString DatabaseManager::getConnectionName() {
     return QString("Conn_%1").arg(QString::number(m_int) + "_" + QString::number((quintptr)QThread::currentThread()));
 }
 
-QSqlDatabase DatabaseManager::getConnection(bool scrittura) {
+QSqlDatabase DatabaseManager::getConnection() {
     QMutexLocker locker(&mutex);
     QString connectionName = getConnectionName();
 
@@ -170,7 +189,7 @@ QSqlDatabase DatabaseManager::getConnection(bool scrittura) {
     // Crea una nuova connessione per il thread
     QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", connectionName);
     db.setDatabaseName(m_databasePath);
-    if (!scrittura) {
+    if (!m_scrittura) {
         db.setConnectOptions("QSQLITE_OPEN_READONLY");
     }
     if (!db.open()) {
@@ -179,8 +198,9 @@ QSqlDatabase DatabaseManager::getConnection(bool scrittura) {
 
     QSqlQuery q(db);
     q.exec("PRAGMA temp_store=MEMORY;");
+    q.exec("PRAGMA foreign_keys = ON;");    // vale per la singola connessione: serve in ogni thread
 
-    if(scrittura) {
+    if(m_scrittura) {
         q.exec("PRAGMA journal_mode=WAL;");
         q.exec("PRAGMA synchronous=NORMAL;");
         q.exec("PRAGMA cache_size=5000;");
@@ -205,6 +225,7 @@ void DatabaseManager::releaseConnection() {
         QSqlDatabase::removeDatabase(connectionName);
         activeConnections.remove(connectionName);
     }
+    m_errori.remove(connectionName);
 }
 
 void DatabaseManager::cleanUpConnections() {
@@ -223,6 +244,7 @@ void DatabaseManager::cleanUpConnections() {
             QSqlDatabase::removeDatabase(connectionName);
         }
         activeConnections.remove(connectionName);
+        m_errori.remove(connectionName);
     }
 }
 

@@ -32,6 +32,7 @@ public:
     QVector<QString> colonne;
     QVector<QVector<QString>> tabella;
     bool successo;
+    QString errore;     // il testo dell'errore, se successo è false
 };
 
 class DatabaseManager : public QObject
@@ -47,6 +48,7 @@ public:
     DBResult* executeQuery(QSqlQuery *query);
     void executeQueryNoRes(const QString &queryStr);
     void executeQueryNoRes(QSqlQuery *query);
+    // L'ultimo errore di questo thread ("" se l'ultima query è riuscita).
     QString lastError();
 
     static QString escape(const QString &txt);
@@ -59,15 +61,18 @@ public:
     void transactionRollback();
 
 private:
-    QSqlDatabase getConnection(bool scrittura = false);
+    QSqlDatabase getConnection();
     QString getConnectionName();
+    DBResult* fallita(DBResult *ret, const QString &errore, const QString &queryStr);
 
     QString m_databasePath;
+    bool m_scrittura;       // vale per tutte le connessioni, in ogni thread e anche se si riaprono
 
     QMutex mutex;
     // QPointer: diventa nullo da solo quando il thread viene distrutto,
     // così cleanUpConnections() non tocca mai un thread già cancellato.
     QMap<QString, QPointer<QThread>> activeConnections;
+    QMap<QString, QString> m_errori;    // connessione (cioè thread) -> ultimo errore
 
     static int m_int_static;
     int m_int;
