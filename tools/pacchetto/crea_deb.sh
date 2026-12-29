@@ -1,10 +1,11 @@
 #!/bin/sh
 # Crea il pacchetto Debian di RFLog da un eseguibile già compilato.
 #
-#   tools/pacchetto/crea_deb.sh <eseguibile RFLog> <amd64|arm64> <cartella di uscita> [versione]
+#   tools/pacchetto/crea_deb.sh <eseguibile RFLog> <amd64|arm64|riscv64> <cartella di uscita> [versione]
 #
 # La versione di default è la data dell'ultimo commit (2026.12.14). Le dipendenze sono quelle di
-# Debian 13 (Qt 6.8): il pacchetto va su Debian 13 e derivate (Raspberry Pi OS trixie...).
+# Debian 13 (Qt 6.8): il pacchetto va su Debian 13 e derivate (Raspberry Pi OS trixie...). Quello riscv64 si
+# compila su Bianbu 2.3 (Qt 6.7, glibc 2.39), così va anche lì oltre che sui sistemi più nuovi.
 #
 # Contenuto:
 #   /usr/bin/rflog                      avvio: prepara i database nella cartella dell'utente
@@ -15,6 +16,7 @@
 # RFLog apre i database (e crea il log RFLog.db) nella cartella corrente, e scrive anche in
 # locatori.db (colori, "Mio DB"): per questo l'avvio lavora in ~/.local/share/rflog.
 set -eu
+umask 022
 
 ESEGUIBILE=$1
 ARCH=$2
@@ -22,7 +24,8 @@ USCITA=$3
 SORGENTI=$(cd "$(dirname "$0")/../.." && pwd)
 VERSIONE=${4:-$(git -C "$SORGENTI" log -1 --format=%cd --date=format:%Y.%m.%d)}
 
-case $ARCH in amd64|arm64) ;; *) echo "architettura non valida: $ARCH" >&2; exit 1 ;; esac
+QT_MINIMA=6.8.2
+case $ARCH in amd64|arm64) ;; riscv64) QT_MINIMA=6.7.2 ;; *) echo "architettura non valida: $ARCH" >&2; exit 1 ;; esac
 for f in "$ESEGUIBILE" "$SORGENTI/locatori.db.lzma" "$SORGENTI/nominativi.db.lzma"; do
     [ -f "$f" ] || { echo "manca $f" >&2; exit 1; }
 done
@@ -85,7 +88,7 @@ Version: $VERSIONE
 Architecture: $ARCH
 Maintainer: Tommaso Moro (IN3KGW)
 Installed-Size: $DIMENSIONE
-Depends: libc6 (>= 2.38), libgcc-s1 (>= 3.3.1), libstdc++6 (>= 11), libqt6core6t64 (>= 6.8.2), libqt6gui6 (>= 6.8.2), libqt6widgets6 (>= 6.1.2), libqt6sql6 (>= 6.1.2), libqt6sql6-sqlite, libqt6concurrent6 (>= 6.1.2), qt6-qpa-plugins, xz-utils
+Depends: libc6 (>= 2.38), libgcc-s1 (>= 3.3.1), libstdc++6 (>= 11), libqt6core6t64 (>= $QT_MINIMA), libqt6gui6 (>= $QT_MINIMA), libqt6widgets6 (>= 6.1.2), libqt6sql6 (>= 6.1.2), libqt6sql6-sqlite, libqt6concurrent6 (>= 6.1.2), qt6-qpa-plugins, xz-utils
 Section: hamradio
 Priority: optional
 Homepage: https://www.in3kgw.it/rflog.html
